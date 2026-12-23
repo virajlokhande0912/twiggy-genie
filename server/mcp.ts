@@ -1,0 +1,169 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import type { Request, Response } from 'express'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { z } from 'zod'
+import { getProfile } from './auth.js'
+import { menu, search } from './catalogue.js'
+import { Commerce, highValueAcknowledgement } from './commerce.js'
+import { cartInput, constraintsInput, dishId, filterInput, problem, Problem, quantity, restaurantId, uuid, type Constraints } from './domain.js'
+import { mergeConstraints } from './safety.js'
+
+const dish = z.object({
+  id: dishId, restaurantId, name: z.string(), diet: z.enum(['veg', 'egg', 'nonveg']), jain: z.boolean(),
+  allergens: z.array(z.string()).nullable(), spice: z.number(), pricePaise: z.number().int(),
+  prepMinutes: z.number().int(), etaMinutes: z.number().int(), rating: z.number(),
+})
+const restaurant = z.object({
+  id: restaurantId, name: z.string(), city: z.string(), cuisine: z.string(), rating: z.number(),
+  hours: z.string(), open: z.boolean(), priceBand: z.number().int(),
+})
+const paging = { page: z.number(), limit: z.number(), total: z.number() }
+const cart = z.object({
+  version: z.number(), items: z.array(dish.extend({ quantity, lineTotalPaise: z.number() })),
+  restaurant: restaurant.nullable(), subtotalPaise: z.number(), deliveryPaise: z.number(),
+  taxPaise: z.number(), totalPaise: z.number(), etaMinutes: z.number().nullable(),
+  safety: z.object({
+    diet: z.string(), allergens: z.array(z.string()), maxBudgetPaise: z.number().nullable(),
+    maxEta: z.number().nullable(), issues: z.array(z.object({ code: z.string(), message: z.string() })),
+    allergyNotice: z.string(),
+  }),
+})
+const preview = cart.extend({ address: z.string(), confirmationId: uuid, expiresAt: z.iso.datetime(), highValue: z.boolean() })
+const order = z.object({
+  id: uuid, status: z.string(), createdAt: z.iso.datetime(), statusAt: z.iso.datetime(),
+  arrivalAt: z.iso.datetime().nullable(), timeline: z.array(z.object({ status: z.string(), at: z.iso.datetime() })),
+  cart, simulated: z.literal(true),
+})
+const noInput = z.strictObject({})
+const searchOutput = z.object({
+  ...paging, matches: z.array(restaurant.extend({ dishes: z.array(dish), dishCount: z.number(), etaMinutes: z.number() })),
+})
+const menuOutput = z.object({ ...paging, restaurant, matches: z.array(dish) })
+export const toolDefinitions = {
+  search_restaurants: {
+    description: 'Search restaurant names, cuisines, or dish names in the delivery city. Returns eligible matching dishes. Budget and price filters are in rupees, returned prices are in paise. Spice is 0–5. ETA in minutes.',
+    input: filterInput, output: searchOutput, readOnly: true,
+  },
+  get_menu: {
+    description: 'Get paginated, profile-compatible dishes and current availability for one restaurant.',
+    input: filterInput.extend({ restaurantId }), output: menuOutput, readOnly: true,
+  },
+  add_to_cart: {
+    description: 'Add quantity servings of a dish to the current single-restaurant cart. Relies on the active cart constraints.',
+    input: z.strictObject({ dishId, quantity: quantity.default(1) }), output: cart,
+  },
+  view_cart: { description: 'View this user’s cart, totals, ETA and deterministic safety checks.', input: noInput, output: cart, readOnly: true },
+  preview_order: {
+    description: 'Validate the exact cart, create a short-lived confirmation and display the total and delivery address for user review.',
+    input: noInput, output: preview,
+  },
+  place_order: {
+    description: `Place a simulated order after the user explicitly approves the preview. Over ₹2,000 requires separate approval and highValueAcknowledgement equal to "${highValueAcknowledgement}".`,
+    input: z.strictObject({ confirmationId: uuid, highValueAcknowledgement: z.literal(highValueAcknowledgement).optional() }),
+    output: order, destructive: true,
+  },
+  track_order: {
+    description: 'Track a simulated order by ID, or omit the ID for the latest order.',
+    input: z.strictObject({ orderId: uuid.optional() }), output: order, readOnly: true,
+  },
+  cancel_order: {
+    description: 'Cancel the user’s simulated order before it goes out for delivery.',
+    input: z.strictObject({ orderId: uuid }), output: order, destructive: true,
+  },
+  edit_cart: {
+    description: 'Set quantity, remove, or replace atomically. All constraint checks still apply. Clear only after the user asks; ask before switching restaurants.',
+    input: z.strictObject({ edit: cartInput, expectedVersion: z.number().int().min(0).optional() }), output: cart, destructive: true,
+  },
+  set_cart_constraints: {
+    description: 'Set stricter current order diet, excluded allergens, maximum total budget in rupees or delivery time limit in minutes. Constraints cannot loosen until the cart is cleared.',
+    input: constraintsInput, output: cart,
+  },
+  order_history: {
+    description: 'List recent simulated orders for the authenticated user.',
+    input: noInput, output: z.object({ orders: z.array(order) }), readOnly: true,
+  },
+  preference_memory: {
+    description: 'Get preferences based on delivered orders and a repeat suggestion checked against current catalogue and profile.',
+    input: noInput, output: z.object({
+      dishes: z.array(z.object({ id: dishId, name: z.string(), count: z.number() })),
+      cuisines: z.array(z.string()), restaurants: z.array(z.string()), spice: z.number().nullable(), repeat: cart.nullable(),
+    }), readOnly: true,
+  },
+} as const
+
+type Definition = { description: string; input: z.ZodType; output: z.ZodType; readOnly?: boolean; destructive?: boolean }
+function register<I extends z.ZodType, O extends z.ZodType>(
+  server: McpServer, name: string, definition: Definition & { input: I; output: O },
+  execute: (value: z.output<I>) => Promise<z.input<O>>,
+) {
+  server.registerTool(name, {
+    description: definition.description, inputSchema: definition.input as z.ZodType,
+    outputSchema: z.object({
+      data: definition.output.optional(),
+      error: z.object({ code: z.string(), message: z.string() }).optional(),
+    }),
+    annotations: { readOnlyHint: definition.readOnly ?? false, destructiveHint: definition.destructive ?? false, openWorldHint: false },
+  }, async (input): Promise<CallToolResult> => {
+    try {
+      const data = definition.output.parse(await execute(input as z.output<I>))
+      const structuredContent = { data }
+      return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }
+    } catch (error) {
+      const failure = problem(error)
+      const structuredContent = { error: { code: failure.code, message: failure.message } }
+      return { structuredContent, isError: true, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }
+    }
+  })
+}
+
+export async function handleMcp(req: Request, res: Response, service: Commerce, id: string) {
+  const server = new McpServer({ name: 'twiggy-genie', version: '0.1.0' })
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+  const profile = () => getProfile(service.db, id)
+  const rules = async (filter: Constraints) => {
+    const [row] = await service.db.query<{ constraints: Constraints }>('SELECT constraints FROM carts WHERE user_id=$1', [id])
+    return mergeConstraints(row?.constraints ?? {}, filter)
+  }
+  const tools = toolDefinitions
+  register(server, 'search_restaurants', tools.search_restaurants, async filter =>
+    search(service.db, await profile(), { ...filter, ...await rules(filter) }, service.now()),
+  )
+  register(server, 'get_menu', tools.get_menu, async ({ restaurantId, ...filter }) =>
+    menu(service.db, await profile(), restaurantId, { ...filter, ...await rules(filter) }, service.now()),
+  )
+  register(server, 'add_to_cart', tools.add_to_cart, async input => service.edit(id, { operation: 'add', ...input }))
+  register(server, 'view_cart', tools.view_cart, async () => service.cart(id))
+  register(server, 'preview_order', tools.preview_order, async () => service.preview(id))
+  register(server, 'place_order', tools.place_order, async input => service.place(id, input.confirmationId, input.highValueAcknowledgement))
+  register(server, 'track_order', tools.track_order, async ({ orderId }) => {
+    const result = orderId ? await service.order(id, orderId) : (await service.history(id))[0]
+    if (!result) throw new Problem('ORDER_NOT_FOUND', 'You have no orders yet.', 404)
+    return result
+  })
+  register(server, 'cancel_order', tools.cancel_order, async ({ orderId }) => service.order(id, orderId, true))
+  register(server, 'edit_cart', tools.edit_cart, async ({ edit, expectedVersion }) => service.edit(id, edit, expectedVersion, true))
+  register(server, 'set_cart_constraints', tools.set_cart_constraints, async constraints =>
+    service.edit(id, { operation: 'constraints', constraints }),
+  )
+  register(server, 'order_history', tools.order_history, async () => ({ orders: await service.history(id) }))
+  register(server, 'preference_memory', tools.preference_memory, async () => service.preferences(id))
+  res.once('close', () => { void server.close().catch(() => undefined) })
+  await server.connect(transport)
+  await transport.handleRequest(req, res, req.body)
+}
+export async function connectMcp(endpoint: string, token: string, signal?: AbortSignal) {
+  const client = new Client({ name: 'genie-agent', version: '0.1.0' })
+  const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' },
+  })
+  try {
+    await client.connect(transport, { timeout: 8000, signal })
+    return client
+  } catch (error) {
+    await client.close().catch(() => undefined)
+    throw error
+  }
+}

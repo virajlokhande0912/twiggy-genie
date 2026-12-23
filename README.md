@@ -80,6 +80,7 @@ For evaluations, start a seeded service with Gemini configured. The evaluator ru
 - ETA is the longest preparation time plus estimated travel. Travel uses Haversine distance, a 1.25 road factor, 24 km/h and five handoff minutes. Without coordinates, travel is 15 minutes.
 - Availability uses the dataset flag and Indian local time, including hours that cross midnight. Cancellations are accepted until the order goes out for delivery.
 - The dataset supplies allergen labels. Kitchen cross-contact remains unverified. Unknown requested allergens exclude dishes because the dataset cannot confirm them.
+- English and Hinglish meal requests share the same checkout. Explicit spice limits apply to catalogue results and the complete cart.
 - Normal account sessions use an HTTP-only cookie and can be revoked. Evaluator sessions use per-request bearer authentication. Simulated delivery uses stored timestamps.
 
 ## Deployment and disclosure

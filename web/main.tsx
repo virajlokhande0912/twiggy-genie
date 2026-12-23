@@ -126,6 +126,8 @@ function CartPanel({ cart, edit, onReview, busy, onClose }: {
           <div><dt>Allergens excluded</dt><dd>{cart.safety.allergens.join(', ') || 'None selected'}</dd></div>
           <div><dt>Budget limit</dt><dd>{cart.safety.maxBudgetPaise == null ? 'None set' : rupees(cart.safety.maxBudgetPaise)}</dd></div>
           <div><dt>Estimated delivery</dt><dd>{cart.etaMinutes == null ? '—' : `${cart.etaMinutes} min`}</dd></div>
+          {(cart.safety.minSpice !== undefined || cart.safety.maxSpice !== undefined) &&
+            <div><dt>Spice range</dt><dd>{cart.safety.minSpice ?? 0}–{cart.safety.maxSpice ?? 5}/5</dd></div>}
         </dl>
         {cart.safety.issues.map(issue => <p className="error" key={issue.code}>{issue.message}</p>)}
         <p>{cart.safety.allergyNotice}</p>

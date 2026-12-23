@@ -31,3 +31,5 @@ The cost estimate uses USD 0.30 per million input tokens and USD 2.50 per millio
 The preliminary full run passed 5 of 40. It recorded 31 provider failures and four agent or policy failures. The fixes included recognizing common dairy aliases, matching dish-name terms across variants, reducing model context, distinguishing provider error classes and pacing evaluations. Original detailed JSON and Markdown outputs are retained in the local `reports/` directory.
 
 Both targeted reruns passed. Case 2 produced a preview and an approved simulated order after the purchase-intent correction. Case 28 completed successfully on retry. The table above preserves the original full-run result.
+
+A separate Hinglish smoke test against the public service previewed a ₹272 vegetarian dish at spice level 4 with peanut excluded and zero orders before approval. It is outside the 40 official cases.

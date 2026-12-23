@@ -1,7 +1,8 @@
 import { Problem, type Constraints, type Dish, type Profile, type Restaurant } from './domain.js'
 
 const aliases: Record<string, string> = {
-  peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut', tree_nuts: 'tree_nut',
+  peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut', moongfali: 'peanut', mungfali: 'peanut',
+  tree_nuts: 'tree_nut',
   nuts: 'tree_nut', cashew: 'tree_nut', cashews: 'tree_nut', almond: 'tree_nut',
   milk: 'dairy', lactose: 'dairy', butter: 'dairy', cheese: 'dairy', cream: 'dairy',
   curd: 'dairy', ghee: 'dairy', paneer: 'dairy', yogurt: 'dairy', yoghurt: 'dairy',
@@ -22,6 +23,9 @@ export function mergeConstraints(first: Constraints, second: Constraints) {
     allergens: normalizeAllergens([...(first.allergens ?? []), ...(second.allergens ?? [])]),
     budget: minimum(first.budget, second.budget),
     maxEta: minimum(first.maxEta, second.maxEta),
+    minSpice: first.minSpice === undefined && second.minSpice === undefined
+      ? undefined : Math.max(first.minSpice ?? 0, second.minSpice ?? 0),
+    maxSpice: minimum(first.maxSpice, second.maxSpice),
   }
 }
 export function minimum(first?: number | null, second?: number | null) {
@@ -46,6 +50,9 @@ export function dishProblem(dish: Dish, rules: ReturnType<typeof effective>) {
   }
   if (rules.allergens.some(label => allergens?.includes(label) || (label === 'egg' && dish.veg_type === 'egg'))) {
     return new Problem('ALLERGEN_CONFLICT', 'This dish contains an allergen you exclude.', 409)
+  }
+  if (dish.spice_level < (rules.minSpice ?? 0) || dish.spice_level > (rules.maxSpice ?? 5)) {
+    return new Problem('SPICE_LIMIT', 'This dish is outside the requested spice range.', 409)
   }
 }
 

@@ -20,12 +20,12 @@ export const evaluatorInput = z.strictObject({
 export const constraintsInput = z.strictObject({
   diet: diet.optional(), allergens: allergenList.optional(), budget: money.optional(),
   maxEta: z.number().int().min(1).max(180).optional(),
+  minSpice: z.number().int().min(0).max(5).optional(), maxSpice: z.number().int().min(0).max(5).optional(),
 })
 export const filterInput = constraintsInput.extend({
   query: z.string().trim().max(120).optional(), city: profileInput.shape.city.optional(),
   cuisine: z.string().trim().max(60).optional(),
   jain: z.boolean().optional(), minPrice: money.optional(), maxPrice: money.optional(),
-  minSpice: z.number().int().min(0).max(5).optional(), maxSpice: z.number().int().min(0).max(5).optional(),
   minRating: z.number().min(0).max(5).optional(), openOnly: z.boolean().default(true),
   page: z.number().int().min(1).max(100).default(1),
   limit: z.number().int().min(1).max(20).default(6),

@@ -222,6 +222,15 @@ describe('HTTP and MCP against the official catalogue', () => {
     expect(changed.status).toBe(200)
     expect((await place(token, pending.data.confirmationId)).data.error.code).toBe('STALE_CONFIRMATION')
   })
+  it('enforces an explicit spice range together with diet and allergy constraints', async () => {
+    const token = await user({ diet: 'nonveg' })
+    const configured = await cartEdit(token, { operation: 'constraints', constraints: {
+      diet: 'veg', allergens: ['moongfali'], minSpice: 3, budget: 350,
+    } })
+    expect(configured.data.safety).toMatchObject({ allergens: ['peanut'], diet: 'veg', minSpice: 3, maxBudgetPaise: 35000 })
+    expect((await add(token, 1, 'D0004')).data.error.code).toBe('SPICE_LIMIT')
+    expect((await add(token, 1, 'D0001')).status).toBe(200)
+  })
   it('progresses the schedule, refuses late cancellation and supports cleared memory', async () => {
     const token = await user()
     await add(token)

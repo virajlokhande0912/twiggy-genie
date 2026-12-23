@@ -65,6 +65,8 @@ async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
     subtotalPaise, deliveryPaise: 0, taxPaise: 0, totalPaise: subtotalPaise, etaMinutes,
     safety: {
       diet: rules.diet, allergens: rules.allergens, maxBudgetPaise: rules.maxPaise ?? null, maxEta: rules.maxEta ?? null,
+      ...(rules.minSpice === undefined ? {} : { minSpice: rules.minSpice }),
+      ...(rules.maxSpice === undefined ? {} : { maxSpice: rules.maxSpice }),
       issues, allergyNotice,
     },
   }

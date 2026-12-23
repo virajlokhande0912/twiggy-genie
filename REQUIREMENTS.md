@@ -21,5 +21,6 @@
 - [x] Unit, integration, MCP and Playwright verification
 - [x] Environment, lockfile, migrations, health, limits, indexes, access controls and redacted logging
 - [x] README, architecture, walkthrough, development log, screenshots, real metrics and submission URLs
-- [ ] Fresh public repository, genuine commits and external HTTPS verification
-- [ ] Bonus Hinglish, voice, group ordering and time-of-day recommendations after deployment
+- [x] Fresh public repository, genuine commits and external HTTPS verification
+- [x] Bonus Hinglish ordering with the same deterministic constraints
+- [ ] Optional voice, group ordering and time-of-day recommendations

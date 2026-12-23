@@ -28,6 +28,7 @@ const cart = z.object({
   safety: z.object({
     diet: z.string(), allergens: z.array(z.string()), maxBudgetPaise: z.number().nullable(),
     maxEta: z.number().nullable(), issues: z.array(z.object({ code: z.string(), message: z.string() })),
+    minSpice: z.number().optional(), maxSpice: z.number().optional(),
     allergyNotice: z.string(),
   }),
 })
@@ -78,7 +79,7 @@ export const toolDefinitions = {
     input: z.strictObject({ edit: cartInput, expectedVersion: z.number().int().min(0).optional() }), output: cart, destructive: true,
   },
   set_cart_constraints: {
-    description: 'Set stricter current order diet, excluded allergens, maximum total budget in rupees or delivery time limit in minutes. Constraints cannot loosen until the cart is cleared.',
+    description: 'Set stricter current order diet, excluded allergens, spice range (0–5), maximum total budget in rupees or delivery time limit in minutes. The current cart retains these restrictions until checkout or the user clears the cart in the app.',
     input: constraintsInput, output: cart,
   },
   order_history: {

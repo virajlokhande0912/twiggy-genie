@@ -30,7 +30,6 @@ function matchingDishes(rows: Dish[], restaurant: Restaurant, profile: Profile, 
     !dishProblem(row, rules) &&
     row.price_paise >= (filter.minPrice ?? 0) * 100 &&
     row.price_paise <= Math.min((filter.maxPrice ?? Infinity) * 100, rules.maxPaise ?? Infinity) &&
-    row.spice_level >= (filter.minSpice ?? 0) && row.spice_level <= (filter.maxSpice ?? 5) &&
     row.prep_minutes + travel <= (filter.maxEta ?? Infinity)
   ).map(row => dishCard(row, travel))
     .sort((a, b) => b.rating - a.rating || a.etaMinutes - b.etaMinutes || a.pricePaise - b.pricePaise || a.id.localeCompare(b.id))

@@ -1,0 +1,280 @@
+import { randomUUID } from 'node:crypto'
+import type { Database, Sql } from './db.js'
+import { getProfile } from './auth.js'
+import { dishCard, restaurantById, restaurantCard } from './catalogue.js'
+import { Problem, type CartLine, type Constraints, type Dish, type Edit, type Profile } from './domain.js'
+import { allergyNotice, dishProblem, effective, highValuePaise, isOpen, mergeConstraints, travelMinutes } from './safety.js'
+
+type CartRow = { id: string; version: number; items: CartLine[]; constraints: Constraints }
+type Confirmation = {
+  cart_id: string; cart_version: number; profile_version: number
+  total_paise: number; address: string; expires_at: Date; consumed_at: Date | null
+}
+const stages = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'] as const
+type Stage = typeof stages[number]
+type OrderStatus = Stage | 'CANCELLED'
+type TimelineEntry = { status: OrderStatus; at: string }
+type OrderRow = {
+  id: string; snapshot: Cart; address: string; status: OrderStatus; created_at: Date
+  status_at: Date; arrival_at: Date; schedule: TimelineEntry[]
+}
+export const highValueAcknowledgement = 'I APPROVE THE HIGH-VALUE TOTAL'
+const orderMissing = () => new Problem('ORDER_NOT_FOUND', 'Order not found.', 404)
+
+async function cartRow(sql: Sql, id: string) {
+  const [cart] = await sql.query<CartRow>('SELECT id,version,items,constraints FROM carts WHERE user_id=$1', [id])
+  if (!cart) throw new Problem('CART_NOT_FOUND', 'Cart not found.', 404)
+  return cart
+}
+
+async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
+  const rules = effective(profile, cart.constraints)
+  const rows = cart.items.length
+    ? await sql.query<Dish>('SELECT * FROM dishes WHERE id=ANY($1::text[])', [cart.items.map(line => line.dishId)])
+    : []
+  const byId = new Map(rows.map(row => [row.id, row]))
+  const restaurant = rows.length ? await restaurantById(sql, rows[0].restaurant_id) : null
+  const travel = restaurant ? travelMinutes(restaurant, profile) : 0
+  const issues: { code: string; message: string }[] = []
+  const items = cart.items.flatMap(line => {
+    const dish = byId.get(line.dishId)
+    if (!dish) {
+      issues.push({ code: 'DISH_NOT_FOUND', message: 'A dish is no longer available.' })
+      return []
+    }
+    const issue = dishProblem(dish, rules)
+    if (issue) issues.push({ code: issue.code, message: issue.message })
+    return [{ ...dishCard(dish, travel), quantity: line.quantity, lineTotalPaise: dish.price_paise * line.quantity }]
+  })
+  if (restaurant && rows.some(row => row.restaurant_id !== restaurant.id)) {
+    issues.push({ code: 'RESTAURANT_CONFLICT', message: 'A cart can contain dishes from one restaurant. Clear your cart to switch.' })
+  }
+  if (restaurant && restaurant.city !== profile.city) issues.push({ code: 'CITY_CONFLICT', message: 'This restaurant is outside your delivery city.' })
+  if (restaurant && !isOpen(restaurant, now)) issues.push({ code: 'RESTAURANT_CLOSED', message: 'The restaurant is currently closed.' })
+  if (items.reduce((sum, item) => sum + item.quantity, 0) > 30 || cart.items.some(item => item.quantity > 20)) {
+    issues.push({ code: 'QUANTITY_LIMIT', message: 'Limit each dish to 20 servings and the cart to 30 servings.' })
+  }
+  const subtotalPaise = items.reduce((sum, item) => sum + item.lineTotalPaise, 0)
+  const etaMinutes = items.length ? Math.max(...items.map(item => item.etaMinutes)) : null
+  if (rules.maxPaise !== undefined && subtotalPaise > rules.maxPaise) issues.push({ code: 'OVER_BUDGET', message: 'This cart exceeds your budget.' })
+  if (rules.maxEta !== undefined && etaMinutes !== null && etaMinutes > rules.maxEta) {
+    issues.push({ code: 'ETA_LIMIT', message: 'This cart exceeds the requested delivery time.' })
+  }
+  return {
+    version: cart.version, items, restaurant: restaurant ? restaurantCard(restaurant, now) : null,
+    subtotalPaise, deliveryPaise: 0, taxPaise: 0, totalPaise: subtotalPaise, etaMinutes,
+    safety: {
+      diet: rules.diet, allergens: rules.allergens, maxBudgetPaise: rules.maxPaise ?? null, maxEta: rules.maxEta ?? null,
+      issues, allergyNotice,
+    },
+  }
+}
+export type Cart = Awaited<ReturnType<typeof hydrate>>
+export type Preview = Cart & { address: string; confirmationId: string; expiresAt: string; highValue: boolean }
+
+function validateCart(cart: Cart, needsItems = false) {
+  if (needsItems && !cart.items.length) throw new Problem('EMPTY_CART', 'Add a dish before checkout.', 409)
+  const issue = cart.safety.issues[0]
+  if (issue) throw new Problem(issue.code, issue.message, 409)
+}
+
+function editCart(previous: CartRow, edit: Edit, keepConstraints: boolean): CartRow {
+  const items = new Map(previous.items.map(line => [line.dishId, line.quantity]))
+  let constraints = previous.constraints
+  if (edit.operation === 'clear') {
+    items.clear()
+    if (!keepConstraints) constraints = {}
+  } else if (edit.operation === 'constraints') {
+    constraints = mergeConstraints(constraints, edit.constraints)
+  } else if (edit.operation === 'add') {
+    items.set(edit.dishId, (items.get(edit.dishId) ?? 0) + edit.quantity)
+  } else {
+    const current = items.get(edit.dishId)
+    if (current === undefined) throw new Problem('ITEM_NOT_IN_CART', 'That dish is not in the cart.', 404)
+    if (edit.operation === 'set') items.set(edit.dishId, edit.quantity)
+    if (edit.operation === 'remove') items.delete(edit.dishId)
+    if (edit.operation === 'replace') {
+      items.delete(edit.dishId)
+      items.set(edit.replacementId, (items.get(edit.replacementId) ?? 0) + (edit.quantity ?? current))
+    }
+  }
+  return { ...previous, version: previous.version + 1, constraints, items: [...items].map(([dishId, quantity]) => ({ dishId, quantity })) }
+}
+
+function snapshot(cart: Cart) {
+  return {
+    items: cart.items.map(({ id, quantity, pricePaise }) => ({ id, quantity, pricePaise })),
+    etaMinutes: cart.etaMinutes, totalPaise: cart.totalPaise, safety: cart.safety,
+  }
+}
+function createSchedule(now: Date, etaMinutes: number, speed: number) {
+  const duration = Math.max(4000, etaMinutes * 60_000 / speed)
+  return [0, 0.1, 0.25, 0.7, 1].map((fraction, index) => ({
+    status: stages[index], at: new Date(now.getTime() + fraction * duration).toISOString(),
+  }))
+}
+function representOrder(row: OrderRow, now: Date) {
+  return {
+    id: row.id, status: row.status, createdAt: row.created_at.toISOString(), statusAt: row.status_at.toISOString(),
+    arrivalAt: row.status === 'CANCELLED' ? null : row.arrival_at.toISOString(),
+    timeline: [
+      ...row.schedule.filter(entry => Date.parse(entry.at) <= (row.status === 'CANCELLED' ? row.status_at : now).getTime()),
+      ...(row.status === 'CANCELLED' ? [{ status: 'CANCELLED' as const, at: row.status_at.toISOString() }] : []),
+    ],
+    cart: row.snapshot, simulated: true as const,
+  }
+}
+export type Order = ReturnType<typeof representOrder>
+
+export class Commerce {
+  constructor(
+    readonly db: Database,
+    readonly now = () => new Date(),
+    readonly confirmationSeconds = 300,
+    readonly simulationSpeed = 60,
+  ) {}
+  async cart(id: string) {
+    return this.db.transaction(async sql => {
+      const profile = await getProfile(sql, id, true)
+      return hydrate(sql, profile, await cartRow(sql, id), this.now())
+    })
+  }
+  async edit(id: string, edit: Edit, expectedVersion?: number, keepConstraints = false) {
+    return this.db.transaction(async sql => {
+      const profile = await getProfile(sql, id, true)
+      const previous = await cartRow(sql, id)
+      if (expectedVersion !== undefined && previous.version !== expectedVersion) {
+        throw new Problem('STALE_CART', 'Reload the cart before editing it again.', 409)
+      }
+      const next = editCart(previous, edit, keepConstraints)
+      const current = await hydrate(sql, profile, next, this.now())
+      if (edit.operation !== 'constraints') validateCart(current)
+      await sql.query('UPDATE carts SET version=$2,items=$3,constraints=$4 WHERE id=$1', [
+        next.id, next.version, JSON.stringify(next.items), JSON.stringify(next.constraints),
+      ])
+      return current
+    })
+  }
+  async preview(id: string): Promise<Preview> {
+    return this.db.transaction(async sql => {
+      const profile = await getProfile(sql, id, true)
+      const row = await cartRow(sql, id)
+      const now = this.now()
+      const cart = await hydrate(sql, profile, row, now)
+      validateCart(cart, true)
+      const confirmationId = randomUUID()
+      const expiresAt = new Date(now.getTime() + this.confirmationSeconds * 1000)
+      await sql.query(`INSERT INTO confirmations
+        (id,user_id,cart_id,cart_version,profile_version,snapshot,total_paise,address,expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [
+        confirmationId, id, row.id, row.version, profile.profile_version, JSON.stringify(snapshot(cart)),
+        cart.totalPaise, profile.address, expiresAt,
+      ])
+      return { ...cart, address: profile.address, expiresAt: expiresAt.toISOString(), confirmationId, highValue: cart.totalPaise > highValuePaise }
+    })
+  }
+  async place(id: string, confirmationId: string, acknowledgement?: string) {
+    return this.db.transaction(async sql => {
+      const profile = await getProfile(sql, id, true)
+      const row = await cartRow(sql, id)
+      const now = this.now()
+      const [confirmation] = await sql.query<Confirmation>(
+        'SELECT * FROM confirmations WHERE id=$1 AND user_id=$2 FOR UPDATE', [confirmationId, id],
+      )
+      if (!confirmation) throw new Problem('INVALID_CONFIRMATION', 'Preview this cart before placing an order.', 404)
+      if (confirmation.consumed_at) throw new Problem('CONFIRMATION_USED', 'This confirmation has already been used.', 409)
+      if (confirmation.expires_at <= now) throw new Problem('CONFIRMATION_EXPIRED', 'That preview expired. Request a fresh preview.', 409)
+      if (confirmation.cart_id !== row.id || confirmation.cart_version !== row.version ||
+          confirmation.profile_version !== profile.profile_version || confirmation.address !== profile.address) {
+        throw new Problem('STALE_CONFIRMATION', 'The cart or delivery profile changed. Preview again.', 409)
+      }
+      const cart = await hydrate(sql, profile, row, now)
+      validateCart(cart, true)
+      const [unchanged] = await sql.query('SELECT id FROM confirmations WHERE id=$1 AND snapshot=$2::jsonb AND total_paise=$3', [
+        confirmationId, JSON.stringify(snapshot(cart)), cart.totalPaise,
+      ])
+      if (!unchanged) throw new Problem('STALE_CONFIRMATION', 'The catalogue changed. Preview again.', 409)
+      if (cart.totalPaise > highValuePaise && acknowledgement !== highValueAcknowledgement) {
+        throw new Problem('HIGH_VALUE_ACK_REQUIRED', 'Explicitly acknowledge the high-value total before placing the order.', 409)
+      }
+      const schedule = createSchedule(now, cart.etaMinutes!, this.simulationSpeed)
+      const [order] = await sql.query<OrderRow>(`INSERT INTO orders
+        (id,user_id,confirmation_id,snapshot,address,status,created_at,status_at,arrival_at,schedule)
+        VALUES ($1,$2,$3,$4,$5,'PLACED',$6,$6,$7,$8) RETURNING *`, [
+        randomUUID(), id, confirmationId, JSON.stringify(cart), profile.address, now,
+        new Date(schedule.at(-1)!.at), JSON.stringify(schedule),
+      ])
+      await sql.query('UPDATE confirmations SET consumed_at=$2 WHERE id=$1', [confirmationId, now])
+      await sql.query("UPDATE carts SET version=version+1,items='[]',constraints='{}' WHERE id=$1", [row.id])
+      return representOrder(order, now)
+    })
+  }
+
+  private async syncOrder(sql: Sql, row: OrderRow, now: Date) {
+    if (row.status === 'CANCELLED' || row.status === 'DELIVERED') return row
+    const latest = row.schedule.findLast(entry => Date.parse(entry.at) <= now.getTime())
+    if (!latest || latest.status === row.status) return row
+    const [updated] = await sql.query<OrderRow>('UPDATE orders SET status=$2,status_at=$3 WHERE id=$1 RETURNING *', [
+      row.id, latest.status, new Date(latest.at),
+    ])
+    return updated
+  }
+  async order(id: string, orderId: string, cancel = false) {
+    return this.db.transaction(async sql => {
+      const [row] = await sql.query<OrderRow>('SELECT * FROM orders WHERE id=$1 AND user_id=$2 FOR UPDATE', [orderId, id])
+      if (!row) throw orderMissing()
+      const now = this.now()
+      const current = await this.syncOrder(sql, row, now)
+      if (!cancel) return representOrder(current, now)
+      if (current.status === 'CANCELLED') return representOrder(current, now)
+      if (current.status === 'OUT_FOR_DELIVERY' || current.status === 'DELIVERED') {
+        throw new Problem('CANCEL_WINDOW_CLOSED', 'Cancellation is available until the order goes out for delivery.', 409)
+      }
+      const [updated] = await sql.query<OrderRow>(
+        "UPDATE orders SET status='CANCELLED',status_at=$2 WHERE id=$1 RETURNING *", [orderId, now],
+      )
+      return representOrder(updated, now)
+    })
+  }
+  async history(id: string) {
+    return this.db.transaction(async sql => {
+      const orders = await sql.query<OrderRow>(`SELECT * FROM orders WHERE user_id=$1
+        ORDER BY created_at DESC,id DESC LIMIT 50 FOR UPDATE`, [id])
+      const now = this.now()
+      const result: Order[] = []
+      for (const row of orders) result.push(representOrder(await this.syncOrder(sql, row, now), now))
+      return result
+    })
+  }
+  async preferences(id: string) {
+    const [user] = await this.db.query<{ memory_since: Date | null }>('SELECT memory_since FROM users WHERE id=$1', [id])
+    const orders = (await this.history(id)).filter(order => order.status === 'DELIVERED' &&
+      (!user?.memory_since || new Date(order.createdAt) >= user.memory_since))
+    const dishes = new Map<string, { id: string; name: string; count: number }>()
+    const cuisines = new Map<string, number>()
+    const restaurants = new Map<string, number>()
+    const spices = new Map<number, number>()
+    for (const order of orders) {
+      const restaurant = order.cart.restaurant
+      if (restaurant) {
+        cuisines.set(restaurant.cuisine, (cuisines.get(restaurant.cuisine) ?? 0) + 1)
+        restaurants.set(restaurant.name, (restaurants.get(restaurant.name) ?? 0) + 1)
+      }
+      for (const dish of order.cart.items) {
+        dishes.set(dish.id, { id: dish.id, name: dish.name, count: (dishes.get(dish.id)?.count ?? 0) + dish.quantity })
+        spices.set(dish.spice, (spices.get(dish.spice) ?? 0) + dish.quantity)
+      }
+    }
+    const profile = await getProfile(this.db, id)
+    const repeat = await hydrate(this.db, profile, {
+      id: '', version: 0, constraints: {}, items: orders[0]?.cart.items.map(item => ({ dishId: item.id, quantity: item.quantity })) ?? [],
+    }, this.now())
+    return {
+      dishes: [...dishes.values()].sort((a, b) => b.count - a.count).slice(0, 5),
+      cuisines: [...cuisines].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name),
+      restaurants: [...restaurants].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name),
+      spice: [...spices].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
+      repeat: repeat.items.length && !repeat.safety.issues.length ? repeat : null,
+    }
+  }
+}

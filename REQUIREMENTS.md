@@ -1,0 +1,24 @@
+# Acceptance checklist
+
+- [ ] Official 120 restaurants, 3,000 dishes, six cities and 40 intents validated and seeded
+- [ ] M1 signup, login, logout, sessions, owned profiles, coordinates, diet, allergens, default budget and evaluator bearer
+- [ ] M2 catalogue, menus, filters, pagination, INR paise, availability, overnight IST and ETA
+- [ ] M2 cart add, quantity, remove, replace, clear, totals, version, atomic guardrails
+- [ ] M2 checkout preview, place, history, track and cancellation
+- [ ] M3 discover and call eight exact MCP tools over authenticated Streamable HTTP
+- [ ] M3 typed tool schemas, structured outputs, machine-readable failures, origin checking and named external client verification
+- [ ] M4 provider-backed streaming, real MCP transport, conversation history, clarification, editing, tracking and recovery
+- [ ] M4 explicit approval UI, separate high-value acknowledgement, expiring exact-cart confirmations
+- [ ] M5 deterministic diet, allergy aliases, unknown metadata, budget, revalidation and injection protections
+- [ ] M5 ownership, stale/replay/expiry/concurrency guards and adversarial catalogue tests
+- [ ] M6 real official intent evaluations, state-derived assertions and JSON/Markdown metrics
+- [ ] Simulated order timestamps, durable progression, accelerated demo and cancellation policy
+- [ ] Responsive signup, onboarding, profile, chat, catalogue, cart, tracking, history and integration guide
+- [ ] G1 actual redacted tool trace and safety checks
+- [ ] G2 completed-order preferences, repeat suggestions and clearing
+- [ ] G3 authenticated SSE and reconnect handling across tracking and chat
+- [ ] Unit, integration, MCP and Playwright verification
+- [ ] Environment, lockfile, migrations, health, limits, indexes, access controls and redacted logging
+- [ ] README, architecture, walkthrough, development log, screenshots, real metrics and submission URLs
+- [ ] Fresh public repository, genuine commits and external HTTPS verification
+- [ ] Bonus Hinglish, voice, group ordering and time-of-day recommendations after deployment

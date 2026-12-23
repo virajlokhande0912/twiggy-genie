@@ -21,10 +21,11 @@ export function page<T>(items: T[], filter: Pick<Filter, 'page' | 'limit'>) {
 function matchingDishes(rows: Dish[], restaurant: Restaurant, profile: Profile, filter: Filter) {
   const rules = effective(profile, filter)
   const travel = travelMinutes(restaurant, profile)
-  const query = filter.query?.toLowerCase()
-  const nameMatches = query && [restaurant.name, restaurant.cuisine].some(value => value.toLowerCase().includes(query))
+  const terms = filter.query?.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  const matchesQuery = (value: string) => terms.every(term => value.toLowerCase().includes(term))
+  const nameMatches = [restaurant.name, restaurant.cuisine].some(matchesQuery)
   return rows.filter(row =>
-    (!query || nameMatches || row.name.toLowerCase().includes(query)) &&
+    (nameMatches || matchesQuery(row.name)) &&
     (!filter.jain || row.jain_friendly) &&
     !dishProblem(row, rules) &&
     row.price_paise >= (filter.minPrice ?? 0) * 100 &&

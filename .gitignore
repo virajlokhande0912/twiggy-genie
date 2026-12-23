@@ -8,3 +8,5 @@ data/
 reports/
 playwright-report/
 test-results/
+.vercel/
+/public/

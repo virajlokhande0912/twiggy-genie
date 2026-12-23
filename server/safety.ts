@@ -3,7 +3,9 @@ import { Problem, type Constraints, type Dish, type Profile, type Restaurant } f
 const aliases: Record<string, string> = {
   peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut', tree_nuts: 'tree_nut',
   nuts: 'tree_nut', cashew: 'tree_nut', cashews: 'tree_nut', almond: 'tree_nut',
-  milk: 'dairy', lactose: 'dairy', prawns: 'shellfish', shrimp: 'shellfish',
+  milk: 'dairy', lactose: 'dairy', butter: 'dairy', cheese: 'dairy', cream: 'dairy',
+  curd: 'dairy', ghee: 'dairy', paneer: 'dairy', yogurt: 'dairy', yoghurt: 'dairy',
+  prawns: 'shellfish', shrimp: 'shellfish',
   eggs: 'egg', soya: 'soy', wheat: 'gluten',
 }
 export function normalizeAllergens(values: string[]) {

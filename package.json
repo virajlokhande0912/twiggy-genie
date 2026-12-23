@@ -10,6 +10,7 @@
     "dev": "tsx --env-file-if-exists=.env server/index.ts",
     "start": "node --env-file-if-exists=.env dist/server/index.js",
     "build": "vite build && tsup server/index.ts --format esm --out-dir dist/server",
+    "build:vercel": "vite build --outDir ../public",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "seed": "tsx --env-file-if-exists=.env scripts/seed.ts",

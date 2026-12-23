@@ -140,6 +140,28 @@ describe('HTTP and MCP against the official catalogue', () => {
     const response = await fetch(base + '/mcp', { headers: { Origin: 'https://other.example', Authorization: `Bearer ${token}` } })
     expect(response.status).toBe(403)
   })
+  it('executes the full checkout and cancellation through the required MCP tools', async () => {
+    const token = await user({ allergens: ['groundnut'], budget: 686 })
+    const client = await connectMcp(base + '/mcp', token)
+    try {
+      async function invoke(name: string, arguments_: Record<string, unknown> = {}) {
+        const response = await client.callTool({ name, arguments: arguments_ })
+        expect(response.isError).not.toBe(true)
+        return (response.structuredContent as { data: Record<string, unknown> }).data
+      }
+      expect(await invoke('search_restaurants', { query: 'Chaat Hub 1' })).toMatchObject({
+        matches: expect.arrayContaining([expect.objectContaining({ id: 'R001' })]),
+      })
+      expect(await invoke('get_menu', { restaurantId: 'R001' })).toMatchObject({ restaurant: { id: 'R001' } })
+      await invoke('add_to_cart', { dishId: 'D0001', quantity: 1 })
+      expect(await invoke('view_cart')).toMatchObject({ totalPaise: 34300, items: [{ id: 'D0001', quantity: 1 }] })
+      const pending = await invoke('preview_order')
+      expect((await request('/api/orders', 'GET', undefined, token)).data).toEqual([])
+      const placed = await invoke('place_order', { confirmationId: pending.confirmationId })
+      expect(await invoke('track_order', { orderId: placed.id })).toMatchObject({ status: 'PLACED' })
+      expect(await invoke('cancel_order', { orderId: placed.id })).toMatchObject({ status: 'CANCELLED' })
+    } finally { await client.close() }
+  })
   it('isolates carts and orders and atomically replaces cart lines', async () => {
     const token = await user({ budget: 686 })
     const other = await user()
@@ -189,6 +211,16 @@ describe('HTTP and MCP against the official catalogue', () => {
     ])
     expect(results.map(result => result.status).sort()).toEqual([201, 409])
     expect((await request('/api/orders', 'GET', undefined, token)).data).toHaveLength(1)
+  })
+  it('invalidates confirmation when an owned delivery profile changes', async () => {
+    const token = await user()
+    expect((await add(token)).status).toBe(200)
+    const pending = await preview(token)
+    const changed = await request('/api/profile', 'PUT', {
+      name: 'Updated', city: 'Bengaluru', address: '35 New Address', diet: 'veg',
+    }, token)
+    expect(changed.status).toBe(200)
+    expect((await place(token, pending.data.confirmationId)).data.error.code).toBe('STALE_CONFIRMATION')
   })
   it('progresses the schedule, refuses late cancellation and supports cleared memory', async () => {
     const token = await user()

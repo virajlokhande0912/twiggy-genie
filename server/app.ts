@@ -53,7 +53,7 @@ export function makeApp(db: Database, config: Config) {
   if (config.proxyHops) app.set('trust proxy', config.proxyHops)
   const auth = new Auth(db, config.secret)
   const commerce = new Commerce(db, config.now, config.confirmationSeconds, config.simulationSpeed)
-  const agent = new Agent(db, config.mcpUrl, config.model, config.googleKey)
+  const agent = new Agent(db, config.mcpUrl, config.model, config.googleKey, commerce.now)
   const activeChats = new Set<string>()
   const streams = new Map<string, number>()
   const cookieOptions = { httpOnly: true, secure: Boolean(config.secure), sameSite: 'strict' as const, path: '/' }

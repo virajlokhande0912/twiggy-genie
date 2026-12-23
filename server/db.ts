@@ -9,7 +9,7 @@ export interface Database extends Sql {
   transaction<T>(work: (sql: Sql) => Promise<T>): Promise<T>
   close(): Promise<void>
 }
-export async function database(url?: string, localDir?: string): Promise<Database> {
+export async function database(url?: string, localDir?: string, privateSchema = false): Promise<Database> {
   if (url) {
     const pool = new pg.Pool({ connectionString: url, max: 10, connectionTimeoutMillis: 5000 })
     const bind = (client: pg.Pool | pg.PoolClient): Sql => ({
@@ -17,12 +17,11 @@ export async function database(url?: string, localDir?: string): Promise<Databas
         return (await client.query(statement, params)).rows as T[]
       },
     })
-    return {
-      ...bind(pool),
-      async transaction(work) {
+    const transaction: Database['transaction'] = async work => {
         const client = await pool.connect()
         try {
           await client.query('BEGIN')
+          if (privateSchema) await client.query('SET LOCAL search_path TO twiggy, pg_catalog')
           const value = await work(bind(client))
           await client.query('COMMIT')
           return value
@@ -32,7 +31,10 @@ export async function database(url?: string, localDir?: string): Promise<Databas
         } finally {
           client.release()
         }
-      },
+    }
+    return {
+      query: privateSchema ? (statement, params) => transaction(sql => sql.query(statement, params)) : bind(pool).query,
+      transaction,
       close: () => pool.end(),
     }
   }
@@ -54,10 +56,11 @@ export async function database(url?: string, localDir?: string): Promise<Databas
   }
 }
 
-export async function migrate(db: Database) {
+export async function migrate(db: Database, privateSchema = false) {
   const migrations = (await readdir('migrations')).filter(path => path.endsWith('.sql')).sort()
   await db.transaction(async sql => {
     await sql.query('SELECT pg_advisory_xact_lock(18605151)')
+    if (privateSchema) await sql.query('CREATE SCHEMA IF NOT EXISTS twiggy')
     await sql.query('CREATE TABLE IF NOT EXISTS migrations (name text PRIMARY KEY)')
     const applied = new Set((await sql.query<{ name: string }>('SELECT name FROM migrations')).map(row => row.name))
     for (const name of migrations) {

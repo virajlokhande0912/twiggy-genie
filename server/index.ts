@@ -9,6 +9,7 @@ const env = z.object({
   NODE_ENV: z.string().optional(), PORT: z.coerce.number().int().min(1).max(65535).default(4173),
   HOST: z.string().optional(), APP_ORIGIN: z.url().optional(), JWT_SECRET: z.string().min(32).optional(),
   DATABASE_URL: z.url().optional(), LOCAL_DATABASE_DIR: z.string().default('.local/postgres'),
+  DATABASE_SCHEMA: z.enum(['public', 'twiggy']).default('public'),
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().optional(), GENIE_MODEL: z.string().optional(),
   CONFIRMATION_SECONDS: z.coerce.number().int().min(20).max(900).default(300),
   SIMULATION_SPEED: z.coerce.number().min(1).max(120).default(60),
@@ -19,8 +20,9 @@ if (production && (!env.DATABASE_URL || !env.JWT_SECRET || !env.APP_ORIGIN?.star
   throw new Error('Production requires DATABASE_URL, a 32+ character JWT_SECRET, and a public HTTPS APP_ORIGIN.')
 }
 if (!env.DATABASE_URL) await mkdir(dirname(env.LOCAL_DATABASE_DIR), { recursive: true })
-const db = await database(env.DATABASE_URL, env.LOCAL_DATABASE_DIR)
-await migrate(db)
+const privateSchema = Boolean(env.DATABASE_URL && env.DATABASE_SCHEMA === 'twiggy')
+const db = await database(env.DATABASE_URL, env.LOCAL_DATABASE_DIR, privateSchema)
+await migrate(db, privateSchema)
 const origin = new URL(env.APP_ORIGIN || `http://localhost:${env.PORT}`).origin
 const app = makeApp(db, {
   secret: env.JWT_SECRET ?? randomBytes(32), origin, mcpUrl: `http://127.0.0.1:${env.PORT}/mcp`,

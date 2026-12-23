@@ -1,0 +1,42 @@
+export async function api<T>(path: string, method = 'GET', payload?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method, headers: payload === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    const failure = await response.json().catch(() => ({}))
+    throw new Error(failure.error?.message ?? 'The request could not be completed.')
+  }
+  return response.status === 204 ? undefined as T : response.json()
+}
+export async function stream(path: string, payload: unknown, onEvent: (name: string, data: unknown) => void) {
+  const response = await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  })
+  if (!response.ok || !response.body) {
+    const failure = await response.json().catch(() => ({}))
+    throw new Error(failure.error?.message ?? 'Genie could not connect.')
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffered = ''
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      buffered += chunk.value
+      const frames = buffered.split('\n\n')
+      buffered = frames.pop() ?? ''
+      for (const frame of frames) {
+        const [event, data] = frame.split('\n')
+        if (event?.startsWith('event: ') && data?.startsWith('data: ')) {
+          onEvent(event.slice(7), JSON.parse(data.slice(6)))
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+export const rupees = (paise: number) => new Intl.NumberFormat('en-IN', {
+  style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 ? 2 : 0,
+}).format(paise / 100)

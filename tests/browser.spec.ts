@@ -1,0 +1,36 @@
+import { test, expect } from '@playwright/test'
+import { mkdir } from 'node:fs/promises'
+
+test('sign up, review a live cart and explicitly place a simulated order', async ({ page }, testInfo) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'New to Twiggy? Create an account' }).click()
+  await page.getByLabel('Email').fill(`${testInfo.project.name}@example.com`)
+  await page.getByLabel('Password').fill('test-password-1234')
+  await page.getByLabel('Name', { exact: true }).fill('Anika')
+  await page.getByLabel('City', { exact: true }).selectOption('Bengaluru')
+  await page.getByLabel('Delivery address').fill('22 Demo Road')
+  await page.getByRole('button', { name: 'Create account', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'What are you craving?' })).toBeVisible()
+  await expect(page.getByText('Genie is offline.', { exact: false })).toBeVisible()
+  if (process.env.CAPTURE_SCREENSHOTS === '1') {
+    await mkdir('docs/screenshots', { recursive: true })
+    await page.screenshot({ path: `docs/screenshots/${testInfo.project.name}.png` })
+  }
+  await page.getByRole('button', { name: 'Explore the catalogue' }).click()
+  await page.getByLabel('Search dishes or restaurants').fill('Chaat Hub 1')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const restaurant = page.locator('article.restaurant').filter({ has: page.getByRole('heading', { name: 'Chaat Hub 1', exact: true }) })
+  await expect(restaurant).toBeVisible()
+  await restaurant.getByRole('button', { name: /^Add / }).first().click()
+  if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: /^Cart 1$/ }).click()
+  const review = page.getByRole('button', { name: 'Review order' })
+  await expect(review).toBeEnabled()
+  await review.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByText('Deliver to 22 Demo Road')).toBeVisible()
+  const before = await page.request.get('/api/orders')
+  expect(await before.json()).toEqual([])
+  await page.getByRole('button', { name: 'Confirm simulated order' }).click()
+  await expect(page.getByRole('heading', { name: 'Orders', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Chaat Hub 1', exact: true })).toBeVisible()
+})

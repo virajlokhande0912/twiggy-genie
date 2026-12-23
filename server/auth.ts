@@ -101,6 +101,10 @@ export class Auth {
   async evaluator(input: z.infer<typeof evaluatorInput>) {
     return this.db.transaction(async sql => {
       const location = await cityLocation(sql, input.city)
+      await sql.query(`DELETE FROM users WHERE id IN (
+        SELECT id FROM users WHERE evaluator_until < now()
+        ORDER BY evaluator_until LIMIT 32 FOR UPDATE SKIP LOCKED
+      )`)
       const id = randomUUID()
       await sql.query(`INSERT INTO users (id,name,city,address,lat,lng,diet,allergens,budget_paise,evaluator_until)
         VALUES ($1,'Evaluator',$2,$3,$4,$5,$6,$7,$8,now()+interval '2 hours')`, [

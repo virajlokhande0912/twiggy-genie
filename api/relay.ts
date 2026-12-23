@@ -1,6 +1,6 @@
 import express from 'express'
-import { makeApp } from './server/app.js'
-import { database } from './server/db.js'
+import { makeApp } from '../server/app.js'
+import { database } from '../server/db.js'
 
 const app = express()
 app.disable('x-powered-by')
@@ -22,6 +22,18 @@ async function initialize() {
 let ready: ReturnType<typeof initialize> | undefined
 app.use(async (req, res, next) => {
   try {
+    const path = new URL(req.url, 'http://twiggy.internal')
+    if (path.pathname === '/api/relay') {
+      const target = path.searchParams.get('twiggy_path')
+      if (!target || !/^(?:mcp|health|api\/[A-Za-z0-9/_-]+)$/.test(target)) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found.' } })
+        return
+      }
+      path.pathname = `/${target}`
+    }
+    path.searchParams.delete('twiggy_path')
+    path.searchParams.delete('path')
+    req.url = path.pathname + path.search
     const core = await (ready ??= initialize())
     core(req, res, next)
   } catch {

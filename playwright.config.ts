@@ -6,5 +6,10 @@ export default defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'mobile', use: { ...devices['Pixel 7'] } },
   ],
-  webServer: { command: 'npx tsx tests/browser-server.ts', url: `${origin}/health`, timeout: 60000 },
+  webServer: {
+    command: process.env.TWIGGY_LIVE_E2E === '1'
+      ? 'node --env-file=.env --import tsx tests/browser-server.ts'
+      : 'npx tsx tests/browser-server.ts',
+    url: `${origin}/health`, timeout: 60000,
+  },
 })

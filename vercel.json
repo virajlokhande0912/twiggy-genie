@@ -1,8 +1,16 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "express",
+  "framework": "vite",
   "buildCommand": "npm run build:vercel",
+  "outputDirectory": "dist/web",
   "regions": ["dub1"],
+  "crons": [{ "path": "/health", "schedule": "0 6 * * *" }],
+  "functions": { "api/**/*.ts": { "maxDuration": 90 } },
+  "rewrites": [
+    { "source": "/mcp", "destination": "/api/relay?twiggy_path=mcp" },
+    { "source": "/health", "destination": "/api/relay?twiggy_path=health" },
+    { "source": "/api/:path*", "destination": "/api/relay?twiggy_path=api/:path*" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

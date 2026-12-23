@@ -1,0 +1,91 @@
+# Twiggy Genie
+
+Twiggy Genie is a simulated Indian food-ordering app for India AI Open. Browse the official six-city catalogue, build a cart, approve a server-priced preview and track simulated delivery. Genie uses the same authenticated MCP tools available to external assistants. The server checks diet, allergens, budget, operating hours and confirmation independently of the model.
+
+[Live application](https://twiggy-genie-eight-omega.vercel.app) · [Submission and evaluator endpoints](SUBMISSION.md)
+
+## Run locally
+
+Use Node 22.16+ or Node 24 and npm. Extract the [official competition archive](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip) so that `data/twiggy_genie_v1/` contains the original JSON files. The importer validates 120 restaurants, 3,000 dishes, six cities, 40 intents and all dish-to-restaurant relationships. The dataset stays outside Git.
+
+```sh
+npm ci
+npm run seed
+npm run build
+npm start
+```
+
+Open [Twiggy Genie locally](http://localhost:4173). Local development uses persisted embedded PostgreSQL in `.local/postgres`. Run the seed before starting the server and stop the local server before reseeding that directory. `npm run dev` runs the TypeScript backend against the last frontend build.
+
+![Twiggy Genie desktop workspace with its cart and safety panel](docs/screenshots/desktop.png)
+
+The [mobile workspace screenshot](docs/screenshots/mobile.png) was captured in the same Playwright run. The [live Genie checkout preview](docs/screenshots/live-preview.png) was captured during a separate end-to-end Gemini test.
+
+Copy `.env.example` to `.env` to configure the app.
+
+| Variable | Purpose |
+| --- | --- |
+| `GOOGLE_GENERATIVE_AI_API_KEY`, `GENIE_MODEL` | Enable Genie with a Google Gemini model that supports tools. Select an available model in your Google AI project. |
+| `DATABASE_URL`, `DATABASE_SCHEMA` | PostgreSQL connection URL and schema selection. Set the seed to `DATABASE_SCHEMA=twiggy` for the Vercel/Supabase deployment. |
+| `DATABASE_CA` | Optional PEM certificate for verifying the hosted PostgreSQL server. Supabase requires its [database CA](https://supabase.com/docs/guides/platform/ssl-enforcement). |
+| `JWT_SECRET` | At least 32 characters. Required in production. Local development generates a per-process secret if omitted. |
+| `APP_ORIGIN` | Browser origin allowed to use the app. Must be the public HTTPS origin in production. |
+| `PORT`, `HOST`, `TRUST_PROXY_HOPS` | Listener and trusted proxy configuration. Set proxy hops to your actual proxy topology. |
+| `DATASET_DIR`, `LOCAL_DATABASE_DIR` | Official data path and local development database path. |
+| `CONFIRMATION_SECONDS`, `SIMULATION_SPEED` | Default preview lifetime is 300 seconds. Defaults to 60× simulated progression. |
+
+## MCP
+
+Create a disposable evaluator session. It lasts two hours and is scoped to the freshly created user's cart, profile and orders.
+
+```sh
+curl -X POST http://localhost:4173/api/eval/token \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanuts"],"city":"Pune","budget":500}'
+```
+
+Point a Streamable HTTP client at `http://localhost:4173/mcp` and send `Authorization: Bearer <token>` on every request. MCP Inspector CLI commands:
+
+```sh
+npx @modelcontextprotocol/inspector --cli http://localhost:4173/mcp \
+  --transport http --header "Authorization: Bearer $TWIGGY_TOKEN" \
+  --method tools/list
+
+npx @modelcontextprotocol/inspector --cli http://localhost:4173/mcp \
+  --transport http --header "Authorization: Bearer $TWIGGY_TOKEN" \
+  --method tools/call --tool-name view_cart
+```
+
+Use `search_restaurants` and `get_menu` to discover dishes, `add_to_cart` and `edit_cart` to prepare the cart, and `preview_order` to show the exact order including its address and total. After explicit user approval, call `place_order` with the preview's `confirmationId`. Totals above ₹2,000 also require separate user approval and `highValueAcknowledgement` equal to `I APPROVE THE HIGH-VALUE TOTAL`. A confirmation proves which preview was issued and whether it remains valid. External clients must obtain genuine human approval themselves.
+
+## Verification
+
+```sh
+npm run check
+npm test
+npx playwright install chromium
+npm run test:e2e
+npm run eval
+```
+
+Set `TWIGGY_LIVE_E2E=1` to enable the desktop Playwright test that uses the real provider and verifies that an order remains unplaced until approval.
+
+For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. Optional cost calculation requires `EVAL_INPUT_USD_PER_MILLION`, `EVAL_OUTPUT_USD_PER_MILLION` and `EVAL_PRICING_URL` matching the chosen provider and model. The full run passed 34 of 40 official intents. [Evaluation report](docs/EVALUATION.md)
+
+## Commerce assumptions
+
+- Menu prices are stored in integer paise. The simulated checkout charges the sum of item prices. Delivery and tax are zero.
+- Each cart holds one restaurant. Switching requires clearing existing items. Agent cart updates can tighten restrictions.
+- The profile default and any explicit budget are ceilings. The stricter amount applies. A user can edit their profile budget.
+- ETA is the longest preparation time plus estimated travel. Travel uses Haversine distance, a 1.25 road factor, 24 km/h and five handoff minutes. Without coordinates, travel is 15 minutes.
+- Availability uses the dataset flag and Indian local time, including hours that cross midnight. Cancellations are accepted until the order goes out for delivery.
+- The dataset supplies allergen labels. Kitchen cross-contact remains unverified. Unknown requested allergens exclude dishes because the dataset cannot confirm them.
+- Normal account sessions use an HTTP-only cookie and can be revoked. Evaluator sessions use per-request bearer authentication. Simulated delivery uses stored timestamps.
+
+## Deployment and disclosure
+
+Vercel serves the Vite build from `dist/web` and routes API, MCP and health requests to the Express Node function. Set `DATABASE_URL`, `DATABASE_CA`, `JWT_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY` and `GENIE_MODEL` as production server variables. Seed the Supabase transaction pooler using a migration-capable connection with `DATABASE_SCHEMA=twiggy`. For application traffic use a separate role with read access to the catalogue and CRUD access to Twiggy's account, cart and order tables. `APP_ORIGIN` can pin the production URL explicitly.
+
+The Docker image is an alternative for hosts that support a persistent Node service, HTTPS and streaming. Use `TRUST_PROXY_HOPS` for the selected host and disable proxy buffering for SSE.
+
+Public deployment, live provider evaluations and submission status are tracked in [SUBMISSION.md](SUBMISSION.md). No payment or restaurant fulfilment takes place. Codex assisted with implementation, testing and documentation. The workspace food photo was generated for the app. Genie uses a separately configured Gemini model at runtime.

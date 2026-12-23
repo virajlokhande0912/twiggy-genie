@@ -11,26 +11,32 @@ export interface Database extends Sql {
 }
 export async function database(url?: string, localDir?: string, privateSchema = false): Promise<Database> {
   if (url) {
-    const pool = new pg.Pool({ connectionString: url, max: 10, connectionTimeoutMillis: 5000 })
+    const connection = new URL(url)
+    const ca = process.env.DATABASE_CA
+    if (ca) connection.searchParams.delete('sslmode')
+    const pool = new pg.Pool({
+      connectionString: connection.toString(), ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
+      max: process.env.VERCEL ? 3 : 10, connectionTimeoutMillis: 5000,
+    })
     const bind = (client: pg.Pool | pg.PoolClient): Sql => ({
       async query<T>(statement: string, params?: unknown[]) {
         return (await client.query(statement, params)).rows as T[]
       },
     })
     const transaction: Database['transaction'] = async work => {
-        const client = await pool.connect()
-        try {
-          await client.query('BEGIN')
-          if (privateSchema) await client.query('SET LOCAL search_path TO twiggy, pg_catalog')
-          const value = await work(bind(client))
-          await client.query('COMMIT')
-          return value
-        } catch (error) {
-          await client.query('ROLLBACK')
-          throw error
-        } finally {
-          client.release()
-        }
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        if (privateSchema) await client.query('SET LOCAL search_path TO twiggy, pg_catalog')
+        const value = await work(bind(client))
+        await client.query('COMMIT')
+        return value
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
     }
     return {
       query: privateSchema ? (statement, params) => transaction(sql => sql.query(statement, params)) : bind(pool).query,

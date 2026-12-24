@@ -23,6 +23,7 @@ flowchart LR
 | Carts | One owner, version, ordered item IDs and quantities, stricter request constraints |
 | Confirmations | Owner, exact cart/profile versions, delivery address, JSON snapshot, price, expiry and consumption |
 | Orders | Unique confirmation reference, immutable purchased snapshot, timeline and arrival time |
+| Agent leases and request windows | Cross-instance per-user turn coordination and shared rate limits |
 | Conversations | Owner, message history, version, checkout state and pending preview |
 
 Registered passwords are protected with bcrypt. JWT issuer, audience, algorithm, expiry, user and session identifiers are verified, followed by a live session lookup. Business endpoints derive ownership from verified credentials. REST, MCP and SSE share authorization and commerce logic. No browser code receives the signed session token.
@@ -44,7 +45,11 @@ stateDiagram-v2
   HighValueApproval --> Discovery: new chat turn
 ```
 
-The model can discover, edit and preview. The authenticated Genie approval endpoint calls placement via a fresh real MCP client after the UI action. Order creation locks the user and confirmation in a transaction, checks the cart version, profile version, address, expiration and exact pricing snapshot, revalidates eligibility, creates one order, consumes the confirmation and clears the cart. A unique order confirmation constraint protects against duplicates. External clients must follow the human approval contract.
+The model can discover, edit and preview. A deterministic handler reads the current authenticated reply before invoking Gemini. Pending actions survive ambiguous replies and history restoration. Negatives and edits expire the checkout preview. Typed approval and the approval button share the same MCP placement path. Cancellation requires a current approval for the resolved order.
+
+Order creation locks the user and confirmation in a transaction, checks cart version, profile version, address, expiry and the pricing snapshot, revalidates eligibility, consumes the confirmation and clears the cart. A unique order confirmation prevents duplicate placement. High-value checkout first issues a challenge on that same confirmation record. A distinct approval presents the challenge and acknowledgement in a separate request. External clients must obtain real human consent.
+
+Profile restrictions are combined with the cart at validation time. A current user instruction can revise temporary spice, ETA and budget preferences, up to the profile budget. Profile diet and allergens continue to apply through REST and MCP. Agent tools see allowlisted fields and cannot loosen the explicit user revisions or execute destructive checkout actions independently.
 
 The delivery simulator calculates a durable schedule at placement. Tracking and history advance the persisted status to the appropriate state based on elapsed time, including after a restart. The SSE endpoint publishes the authenticated user's cart and order view, sends keepalives, and lets the browser reconnect. Closed or cancelled orders cannot shortcut the cancellation policy.
 

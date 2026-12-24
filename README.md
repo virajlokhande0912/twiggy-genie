@@ -56,7 +56,9 @@ npx @modelcontextprotocol/inspector --cli http://localhost:4173/mcp \
   --method tools/call --tool-name view_cart
 ```
 
-Use `search_restaurants` and `get_menu` to discover dishes, `add_to_cart` and `edit_cart` to prepare the cart, and `preview_order` to show the exact order including its address and total. After explicit user approval, call `place_order` with the preview's `confirmationId`. Totals above ₹2,000 also require separate user approval and `highValueAcknowledgement` equal to `I APPROVE THE HIGH-VALUE TOTAL`. A confirmation proves which preview was issued and whether it remains valid. External clients must obtain genuine human approval themselves.
+Use `search_restaurants` and `get_menu` to discover dishes, `add_to_cart` and `edit_cart` to prepare the cart, and `preview_order` to show the exact order including its address and total. After human approval, call `place_order` with the preview's `confirmationId`. For totals above ₹2,000, first call it with `beginHighValue: true`. Show the total again and obtain a distinct human approval. Then call it with the same `confirmationId`, the returned `highValueChallenge`, and `highValueAcknowledgement: "I APPROVE THE HIGH-VALUE TOTAL"`. REST `POST /api/orders` accepts the same fields. External MCP clients must obtain real human consent for checkout and destructive actions. A tool call establishes the approval stage and matching checkout details. Human consent remains the external client's responsibility.
+
+In Genie, use the existing preview button or select **Reply in chat** after reviewing it. “Yes, place my order” approves only the current preview. For a high-value order, use the second button or type “I approve the high-value total.” A decline or revised cart invalidates the previous preview. Say “Track my latest order” or give its ID. Genie asks before cancelling a specific order.
 
 ## Verification
 
@@ -70,17 +72,23 @@ npm run eval
 
 Set `TWIGGY_LIVE_E2E=1` to enable the desktop Playwright test that uses the real provider and verifies that an order remains unplaced until approval.
 
-For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. Optional cost calculation requires `EVAL_INPUT_USD_PER_MILLION`, `EVAL_OUTPUT_USD_PER_MILLION` and `EVAL_PRICING_URL` matching the chosen provider and model. The full run passed 34 of 40 official intents. [Evaluation report](docs/EVALUATION.md)
+For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT`, `EVAL_CASE_IDS` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. Optional cost calculation uses provider prices. The original full run passed 34/40. The independent, stricter audit run passed 31/40. [Evaluation report](docs/EVALUATION.md)
 
 ## Commerce assumptions
 
 - Menu prices are stored in integer paise. The simulated checkout charges the sum of item prices. Delivery and tax are zero.
 - Each cart holds one restaurant. Switching requires clearing existing items. Agent cart updates can tighten restrictions.
 - The profile default and any explicit budget are ceilings. The stricter amount applies. A user can edit their profile budget.
-- ETA is the longest preparation time plus estimated travel. Travel uses Haversine distance, a 1.25 road factor, 24 km/h and five handoff minutes. Without coordinates, travel is 15 minutes.
+- ETA is preparation time plus estimated Haversine travel, a 1.25 road factor, 24 km/h and five handoff minutes. Without coordinates the system uses the average location of the delivery city's catalogue restaurants and labels this a city-centre estimate.
 - Availability uses the dataset flag and Indian local time, including hours that cross midnight. Cancellations are accepted until the order goes out for delivery.
 - The dataset supplies allergen labels. Kitchen cross-contact remains unverified. Unknown requested allergens exclude dishes because the dataset cannot confirm them.
-- English and Hinglish meal requests share the same checkout. Explicit spice limits apply to catalogue results and the complete cart.
+- English and Hinglish meal requests share checkout. Profile diet, allergens and the profile budget ceiling persist across requests. Explicit order changes can revise temporary spice, delivery-time or budget preferences. Clearing the order removes temporary preferences.
+- Explore offers cuisine, price, rating, ETA, spice and diet filters. **What suits this time?** uses Indian local time and open catalogue venues.
+- **Start microphone** uses the browser speech service where supported. The transcription stays in the composer until you review and send it. **Read latest reply aloud** uses available device voices. Typing remains available when recognition or permission is unavailable.
+
+Deploy migrations before shifting traffic. Migration 002 adds the high-value challenge and the database-backed request windows and turn leases. Managed environments need app-role permissions on the two new tables. The health endpoint reports provider configuration. Actual generation is verified with the real-provider browser test and external checkout smoke test.
+
+The deployment uses Vercel Hobby and Supabase Free. The daily health schedule is configured. Free-tier inactivity, function limits and Gemini quotas can affect availability during the review period through 31 January 2027. [Supabase plans](https://supabase.com/pricing) · [Vercel function duration](https://vercel.com/docs/functions/configuring-functions/duration) · [Gemini quotas](https://ai.google.dev/gemini-api/docs/rate-limits)
 - Normal account sessions use an HTTP-only cookie and can be revoked. Evaluator sessions use per-request bearer authentication. Simulated delivery uses stored timestamps.
 
 ## Deployment and disclosure

@@ -10,7 +10,9 @@ Evaluator endpoint — `POST https://twiggy-genie-eight-omega.vercel.app/api/eva
 
 Health — [Production health](https://twiggy-genie-eight-omega.vercel.app/health).
 
-Official intent results — 34/40 in the full run. Two targeted reruns passed. [Evaluation report](docs/EVALUATION.md)
+Final verification and requirement status — [Competition audit](docs/AUDIT.md).
+
+Official intent results — 34/40 original baseline and 31/40 under the stricter full audit protocol. [Evaluation report](docs/EVALUATION.md)
 
 ## Project description
 

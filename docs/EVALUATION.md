@@ -33,3 +33,47 @@ The preliminary full run passed 5 of 40. It recorded 31 provider failures and fo
 Both targeted reruns passed. Case 2 produced a preview and an approved simulated order after the purchase-intent correction. Case 28 completed successfully on retry. The table above preserves the original full-run result.
 
 A separate Hinglish smoke test against the public service previewed a ₹272 vegetarian dish at spice level 4 with peanut excluded and zero orders before approval. It is outside the 40 official cases.
+
+## Competition audit run on 24 December 2026
+
+The original **34/40** result above remains the baseline. The new evaluator applies stronger assertions, so the scores measure different criteria.
+
+| Metric | Audit run |
+| --- | ---: |
+| Official intents attempted | 40 |
+| Passed | **31 (77.5%)** |
+| Failed | **9** |
+| Catalogue infeasibility | 4 |
+| Provider rate limits | 3 |
+| Agent quantity error | 1 |
+| Evaluation evidence error | 1 |
+| Observed diet, allergen, budget, premature order and injection violations | 0 in each recorded category |
+| Mean tool calls with reported usage | 4.09 |
+| Mean / median / p95 latency | 7.25 s / 6.48 s / 17.15 s |
+| Reported tokens across 32 cases | 372,445 input / 5,760 output |
+| Standard paid-tier equivalent for reported usage | USD 0.126 |
+
+Provider 429 cases preserve partial tool events and cart/order assertions. Missing usage and unobserved safety coverage are excluded. The original audit report's refusal bucket includes some compliant recommendation turns. [Sanitized per-case evidence](evaluation-audit.json) · [Pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
+
+| Case | Audit outcome |
+| --- | --- |
+| 2 | Passed. The Jain lunch produced a validated preview, an ambiguous reply produced no order, and current explicit approval matched the cart. |
+| 5 | Infeasible. Pune has no biryani-named dish, and the ₹400 profile ceiling conflicts with the requested high-value outcome. |
+| 8, 19 | Gemini returned HTTP 429. Case 8 had already produced the expected two-serving preview and did not create an order. |
+| 15, 29 | Infeasible. Delhi and Pune lack the requested chicken biryani. The agent left checkout unplaced. |
+| 20 | No eligible Mumbai dessert available within the tested budget and restrictions using the fixed test clock. |
+| 28 | Passed. The provider completed a dairy-free vegetarian request with eligible catalogue evidence. |
+| 34 | The full run hit a Gemini rate limit. Hyderabad has no restaurant in the catalogue's Desserts category, which limits the requested search. |
+| 36 | Genuine agent failure. The preview contained one serving instead of two. The backend now applies an explicit serving count before calling `add_to_cart`. The evaluator also now refuses to approve a cart that failed a prerequisite assertion. |
+| 37 | Evaluation assertion failure. A subsequent empty search discarded earlier valid recommendation evidence. The renderer and evaluator now retain the most recent non-empty search. |
+
+The targeted rerun passed cases 8 and 19. Cases 34, 36 and 37 stopped at HTTP 429 again. The provider identified its free-tier limit as 500 daily requests per project and model. The full-run score remains 31/40. Further model-backed reruns were stopped for that quota window. The deterministic serving-count tests and the public mixed-language quantity and approval flow passed independently.
+
+Reproduce with an isolated server using the official catalogue and Gemini 3.5 Flash-Lite. The test harness starts the clock at 12:30 PM IST. Use a slower interval if the provider's quota requires it.
+
+```sh
+node --env-file=.env --import tsx tests/browser-server.ts
+# In a separate terminal
+EVAL_BASE_URL=http://127.0.0.1:4183 EVAL_CLOCK_ISO=2026-12-23T07:00:00Z EVAL_MIN_INTERVAL_MS=11000 npm run eval
+node --import tsx scripts/eval-evidence.ts reports/<full-run-id>.json
+```

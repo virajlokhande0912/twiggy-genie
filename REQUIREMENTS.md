@@ -23,4 +23,8 @@
 - [x] README, architecture, walkthrough, development log, screenshots, real metrics and submission URLs
 - [x] Fresh public repository, genuine commits and external HTTPS verification
 - [x] Bonus Hinglish ordering with the same deterministic constraints
-- [ ] Optional voice, group ordering and time-of-day recommendations
+- [x] Indian local-time meal recommendations using eligible catalogue dishes
+- [ ] Voice end-to-end on a physical microphone and speaker. Browser draft/fallback tests pass
+- [ ] Optional group ordering
+
+The post-deployment findings and evidence are classified individually in [the competition audit](docs/AUDIT.md).

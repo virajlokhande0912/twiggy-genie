@@ -12,6 +12,7 @@ export async function api<T>(path: string, method = 'GET', payload?: unknown): P
 export async function stream(path: string, payload: unknown, onEvent: (name: string, data: unknown) => void) {
   const response = await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(65_000),
   })
   if (!response.ok || !response.body) {
     const failure = await response.json().catch(() => ({}))
@@ -19,6 +20,7 @@ export async function stream(path: string, payload: unknown, onEvent: (name: str
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffered = ''
+  let finished = false
   try {
     while (true) {
       const chunk = await reader.read()
@@ -29,10 +31,13 @@ export async function stream(path: string, payload: unknown, onEvent: (name: str
       for (const frame of frames) {
         const [event, data] = frame.split('\n')
         if (event?.startsWith('event: ') && data?.startsWith('data: ')) {
-          onEvent(event.slice(7), JSON.parse(data.slice(6)))
+          const name = event.slice(7)
+          if (name === 'done') finished = true
+          onEvent(name, JSON.parse(data.slice(6)))
         }
       }
     }
+    if (!finished) throw new Error('The connection ended before Genie finished. Your saved conversation and cart will reload.')
   } finally {
     reader.releaseLock()
   }

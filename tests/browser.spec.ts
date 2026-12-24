@@ -55,6 +55,51 @@ test('streams a real Genie tool trace and waits for explicit approval', async ({
     await mkdir('docs/screenshots', { recursive: true })
     await page.screenshot({ path: 'docs/screenshots/live-preview.png' })
   }
-  await page.getByRole('button', { name: 'Confirm simulated order' }).click()
-  await expect(page.getByRole('heading', { name: 'Orders', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Reply in chat' }).click()
+  await page.getByRole('textbox', { name: 'Ask Genie' }).fill('Yes, place my order.')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByText('Your simulated order was placed.', { exact: false })).toBeVisible()
+  expect(await (await page.request.get('/api/orders')).json()).toHaveLength(1)
+})
+
+test('voice transcript stays in the draft and unsupported browsers keep text input', async ({ browser, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'Run the controlled browser voice contracts once.')
+  const issued = await request.post('/api/eval/token', {
+    data: { city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500 },
+  })
+  const { token } = await issued.json()
+  const origin = `http://127.0.0.1:${process.env.TWIGGY_TEST_PORT ?? '4183'}`
+  for (const supported of [true, false]) {
+    const context = await browser.newContext({ baseURL: origin })
+    try {
+      await context.addCookies([{ name: 'twiggy_session', value: token, url: origin, httpOnly: true }])
+      await context.addInitScript(hasRecognition => {
+        class BrowserSpeechFixture {
+          onresult?: (event: unknown) => void
+          onend?: () => void
+          start() { queueMicrotask(() => { this.onresult?.({ results: [[{ transcript: 'Yes, place my order.' }]] }); this.onend?.() }) }
+          stop() { this.onend?.() }
+          abort() { this.onend?.() }
+        }
+        Object.defineProperty(window, 'SpeechRecognition', { value: hasRecognition ? BrowserSpeechFixture : undefined })
+        Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined })
+      }, supported)
+      const page = await context.newPage()
+      const sent: string[] = []
+      page.on('request', entry => { if (entry.url().endsWith('/api/chat')) sent.push(entry.method()) })
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Start microphone' }).click()
+      if (supported) {
+        await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toHaveValue('Yes, place my order.')
+        await expect(page.getByText('Review the transcription and send it when ready.')).toBeVisible()
+      } else {
+        await expect(page.getByText('This browser does not support voice input.', { exact: false })).toBeVisible()
+        await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toBeEditable()
+      }
+      expect(sent).toEqual([])
+      expect(await (await page.request.get('/api/orders')).json()).toEqual([])
+    } finally {
+      await context.close()
+    }
+  }
 })

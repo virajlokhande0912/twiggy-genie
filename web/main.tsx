@@ -4,6 +4,7 @@ import type { Cart, Order, Preview } from '../server/commerce.js'
 import type { Profile, Edit } from '../server/domain.js'
 import type { dishCard, restaurantCard } from '../server/catalogue.js'
 import { api, rupees, stream } from './api'
+import { useVoice } from './voice'
 import './style.css'
 
 type Dish = ReturnType<typeof dishCard>
@@ -11,7 +12,7 @@ type Restaurant = ReturnType<typeof restaurantCard>
 type Match = Restaurant & { dishes: Dish[]; etaMinutes: number; dishCount: number }
 type Page<T> = { matches: T[]; total: number; limit: number; page: number }
 type Message = { role: 'user' | 'assistant'; content: string }
-type Conversation = { id: string; title: string; state: string; messages?: Message[]; pending?: Preview }
+type Conversation = { id: string; title: string; state: string; messages?: Message[]; pending?: Preview | { cancelOrderId: string } }
 type Trace = { callId: string; name: string; state: string; ms?: number; keys?: string[]; summary?: unknown }
 type Tab = 'Genie' | 'Explore' | 'Orders' | 'Profile' | 'MCP guide'
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Please try again.'
@@ -23,6 +24,7 @@ const starters = [
   { icon: '♨', label: 'Spicy under ₹300', text: 'Find something spicy under ₹300.' },
   { icon: '◈', label: 'Jain in 30 minutes', text: 'Find Jain food arriving in 30 minutes.' },
   { icon: '↻', label: 'My usual lunch', text: 'Get me my usual lunch.' },
+  { icon: '◷', label: 'What suits this time?', text: 'Recommend eligible dishes for this time of day.' },
 ]
 function Brand() {
   return <div className="brand"><span aria-hidden="true">✦</span><b>Twiggy <strong>Genie</strong></b></div>
@@ -47,7 +49,7 @@ function FieldProfile({ profile, cities }: { profile?: Profile; cities: string[]
     <details className="coordinates"><summary>Delivery coordinates</summary><div className="input-pair">
       <label>Latitude<input name="lat" type="number" step="any" min="-90" max="90" defaultValue={profile?.lat ?? undefined} /></label>
       <label>Longitude<input name="lng" type="number" step="any" min="-180" max="180" defaultValue={profile?.lng ?? undefined} /></label>
-    </div></details>
+    </div><small>Without coordinates, the estimate starts from the city’s catalogue centre.</small></details>
   </>
 }
 function profileData(form: FormData) {
@@ -126,6 +128,7 @@ function CartPanel({ cart, edit, onReview, busy, onClose }: {
           <div><dt>Allergens excluded</dt><dd>{cart.safety.allergens.join(', ') || 'None selected'}</dd></div>
           <div><dt>Budget limit</dt><dd>{cart.safety.maxBudgetPaise == null ? 'None set' : rupees(cart.safety.maxBudgetPaise)}</dd></div>
           <div><dt>Estimated delivery</dt><dd>{cart.etaMinutes == null ? '—' : `${cart.etaMinutes} min`}</dd></div>
+          {cart.etaMinutes !== null && <small>{cart.etaLocation === 'city-centre' ? 'Approximate from city centre' : 'Based on provided coordinates'}</small>}
           {(cart.safety.minSpice !== undefined || cart.safety.maxSpice !== undefined) &&
             <div><dt>Spice range</dt><dd>{cart.safety.minSpice ?? 0}–{cart.safety.maxSpice ?? 5}/5</dd></div>}
         </dl>
@@ -152,6 +155,7 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
 function Explorer({ city, add, busy }: { city: string; add: (dish: Dish) => void; busy: boolean }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
+  const [facets, setFacets] = useState('')
   const [openOnly, setOpenOnly] = useState(true)
   const [page, setPage] = useState(1)
   const [results, setResults] = useState<Page<Match> | null>(null)
@@ -160,21 +164,38 @@ function Explorer({ city, add, busy }: { city: string; add: (dish: Dish) => void
   useEffect(() => {
     let active = true
     const params = new URLSearchParams({ query: filter, city, page: String(page), openOnly: String(openOnly) })
+    for (const [key, value] of new URLSearchParams(facets)) params.set(key, value)
     setResults(null)
     setError('')
     void api<Page<Match>>(`/api/restaurants?${params}`).then(value => { if (active) setResults(value) })
       .catch(error => { if (active) setError(errorText(error)) })
     return () => { active = false }
-  }, [city, filter, page, openOnly])
+  }, [city, filter, facets, page, openOnly])
   async function showMenu(id: string, number = 1) {
-    try { setDetail(await api(`/api/restaurants/${id}/menu?limit=12&page=${number}`)) }
+    try { setDetail(await api(`/api/restaurants/${id}/menu?limit=12&page=${number}&${facets}`)) }
     catch (error) { setError(errorText(error)) }
   }
   return <section className="content-page">
     <p className="eyebrow">THE TWIGGY CATALOGUE</p><h1>Explore {city}</h1>
-    <form className="search-form" onSubmit={event => { event.preventDefault(); setPage(1); setFilter(query) }}>
-      <input aria-label="Search dishes or restaurants" placeholder="Search dishes, cuisines or restaurants" value={query} onChange={event => setQuery(event.target.value)} />
-      <button className="primary">Search</button>
+    <form onSubmit={event => {
+      event.preventDefault()
+      const values = new FormData(event.currentTarget)
+      const params = new URLSearchParams()
+      for (const [key, value] of values) if (typeof value === 'string' && value.trim()) params.set(key, value.trim())
+      setPage(1); setFilter(query); setFacets(params.toString()); setDetail(null)
+    }}>
+      <div className="search-form">
+        <input aria-label="Search dishes or restaurants" placeholder="Search dishes, cuisines or restaurants" value={query} onChange={event => setQuery(event.target.value)} />
+        <button className="primary">Search</button>
+      </div>
+      <details className="coordinates"><summary>Search filters</summary><div className="input-pair">
+        <label>Cuisine<input name="cuisine" maxLength={60} /></label>
+        <label>Maximum price (₹)<input type="number" name="maxPrice" min="1" max="200000" /></label>
+        <label>Minimum rating<input type="number" name="minRating" min="0" max="5" step=".1" /></label>
+        <label>Maximum delivery time (min)<input type="number" name="maxEta" min="1" max="180" /></label>
+        <label>Maximum spice (0–5)<input type="number" name="maxSpice" min="0" max="5" /></label>
+        <label>Diet<select name="diet" aria-label="Search diet"><option value="">My profile</option><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">All profile-compatible</option></select></label>
+      </div><button className="secondary">Apply filters</button></details>
     </form>
     <label className="check"><input type="checkbox" checked={openOnly} onChange={event => { setPage(1); setOpenOnly(event.target.checked) }} /> Open now</label>
     {error && <p className="error" role="alert">{error}</p>}
@@ -258,6 +279,7 @@ function App() {
   const [trace, setTrace] = useState<Trace[]>([])
   const [suggestions, setSuggestions] = useState<Match[]>([])
   const [prompt, setPrompt] = useState('')
+  const voice = useVoice(text => setPrompt(current => `${current ? current + ' ' : ''}${text}`.slice(0, 2000)))
   const [thinking, setThinking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -265,10 +287,15 @@ function App() {
   const [preview, setPreview] = useState<Preview | null>(null)
   const [previewSource, setPreviewSource] = useState<'manual' | 'genie'>('manual')
   const [highStep, setHighStep] = useState(false)
+  const [highChallenge, setHighChallenge] = useState<string>()
+  const [liveConnected, setLiveConnected] = useState(true)
   const [ready, setReady] = useState<boolean>()
   const [menuOpen, setMenuOpen] = useState(false)
   const bottom = useRef<HTMLDivElement>(null)
   const profileId = profile?.id
+  const stopVoice = voice.stop
+
+  useEffect(() => { if (tab !== 'Genie' || !profileId) stopVoice() }, [tab, profileId, stopVoice])
 
   useEffect(() => {
     void api<Profile>('/api/profile').then(setProfile).catch(() => setProfile(null))
@@ -279,14 +306,16 @@ function App() {
     if (!profileId) return
     void api<Conversation[]>('/api/conversations').then(setConversations).catch(() => undefined)
     const source = new EventSource('/api/live')
+    source.onopen = () => setLiveConnected(true)
+    source.onerror = () => setLiveConnected(false)
     source.addEventListener('update', event => {
       const data = JSON.parse(event.data) as { orders: Order[]; cart: Cart }
       setOrders(data.orders)
       setCart(current => current && current.version > data.cart.version ? current : data.cart)
     })
-    source.addEventListener('problem', () => {
-      source.close()
-      setError('Live updates paused. Reload to reconnect.')
+    source.addEventListener('problem', event => {
+      setLiveConnected(false)
+      if (JSON.parse(event.data).code === 'UNAUTHENTICATED') source.close()
     })
     return () => source.close()
   }, [profileId])
@@ -303,19 +332,23 @@ function App() {
     try {
       const data = await api<Conversation>(`/api/conversations/${id}`)
       setConversationId(id); setMessages(data.messages ?? []); setTrace([]); setSuggestions([]); setPreview(null); setTab('Genie')
+      if (data.pending && 'confirmationId' in data.pending && Date.parse(data.pending.expiresAt) > Date.now()) {
+        setPreviewSource('genie'); setPreview(data.pending); setHighStep(data.state === 'high_value_confirmation')
+      }
     } catch (error) { setError(errorText(error)) }
   }
   async function send(text: string) {
     if (!text.trim() || thinking) return
     setPrompt(''); setThinking(true); setError(''); setTrace([]); setSuggestions([]); setPreview(null)
     setMessages(current => [...current, { role: 'user', content: text }, { role: 'assistant', content: '' }])
-    let pendingPreview: Preview | null = null
+    let pendingPreview: (Preview & { secondApproval?: boolean }) | null = null
+    let openedId = conversationId
     try {
       await stream('/api/chat', { text, conversationId }, (name, value) => {
         if (name === 'text') setMessages(current => [...current.slice(0, -1), { role: 'assistant', content: current.at(-1)!.content + String(value) }])
-        if (name === 'conversation') setConversationId((value as { id: string }).id)
+        if (name === 'conversation') { openedId = (value as { id: string }).id; setConversationId(openedId) }
         if (name === 'cart') setCart(value as Cart)
-        if (name === 'preview') pendingPreview = value as Preview
+        if (name === 'preview') pendingPreview = value as Preview & { secondApproval?: boolean }
         if (name === 'order') setOrders(current => [value as Order, ...current.filter(item => item.id !== (value as Order).id)])
         if (name === 'catalogue') {
           const result = value as { name: string; data: Page<Match> }
@@ -328,9 +361,16 @@ function App() {
         }
         if (name === 'problem') setError((value as { message: string }).message)
       })
-      if (pendingPreview) { setPreviewSource('genie'); setPreview(pendingPreview); setHighStep(false) }
+      const received = pendingPreview as (Preview & { secondApproval?: boolean }) | null
+      if (received) { setPreviewSource('genie'); setPreview(received); setHighStep(Boolean(received.secondApproval)) }
       setConversations(await api('/api/conversations'))
-    } catch (error) { setError(errorText(error)) }
+    } catch (error) {
+      if (openedId) {
+        const saved = await api<Conversation>(`/api/conversations/${openedId}`).catch(() => null)
+        if (saved?.messages) setMessages(saved.messages)
+      }
+      setError(errorText(error))
+    }
     finally { setThinking(false) }
   }
   async function edit(change: Edit) {
@@ -343,13 +383,12 @@ function App() {
   async function review() {
     setBusy(true); setError('')
     try {
-      setPreview(await api('/api/orders/preview', 'POST', {})); setPreviewSource('manual'); setHighStep(false); setCartOpen(false)
+      setPreview(await api('/api/orders/preview', 'POST', {})); setPreviewSource('manual'); setHighStep(false); setHighChallenge(undefined); setCartOpen(false)
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
   async function approve() {
     if (!preview) return
-    if (preview.highValue && !highStep && previewSource === 'manual') { setHighStep(true); return }
     setBusy(true); setError('')
     try {
       const { confirmationId } = preview
@@ -358,9 +397,13 @@ function App() {
           `/api/conversations/${conversationId}/approve`, 'POST', { confirmationId, highValue: highStep },
         )
         if (result.requiresHighValue) { setHighStep(true); return }
-      } else await api('/api/orders', 'POST', {
-        confirmationId, ...(highStep ? { highValueAcknowledgement: 'I APPROVE THE HIGH-VALUE TOTAL' } : {}),
-      })
+      } else {
+        const result = await api<{ requiresHighValue?: boolean; highValueChallenge?: string }>('/api/orders', 'POST', {
+          confirmationId, ...(preview.highValue && !highStep ? { beginHighValue: true } : {}),
+          ...(highStep ? { highValueAcknowledgement: 'I APPROVE THE HIGH-VALUE TOTAL', highValueChallenge: highChallenge } : {}),
+        })
+        if (result.requiresHighValue) { setHighChallenge(result.highValueChallenge); setHighStep(true); return }
+      }
       setPreview(null); setTab('Orders')
       const [newOrders, newCart] = await Promise.all([api<Order[]>('/api/orders'), api<Cart>('/api/cart')])
       setOrders(newOrders); setCart(newCart)
@@ -393,6 +436,7 @@ function App() {
         <button className="secondary mobile-only" onClick={() => setCartOpen(true)}>Cart {cart?.items.length ?? 0}</button>
       </header>
       {error && <div className="banner error" role="alert">{error}<button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
+      {!liveConnected && <div className="banner" role="status">Reconnecting live updates…</div>}
       {tab === 'Genie' && <div className="chat">
         <div className="chat-scroll">
           {!messages.length && <>
@@ -418,7 +462,16 @@ function App() {
           {orders[0] && <button className="track-strip" onClick={() => setTab('Orders')}>Latest order <b>{orders[0].status.replaceAll('_', ' ')}</b> →</button>}
           <div ref={bottom} />
         </div>
+        {voice.notice && <small className="voice-status" role="status">{voice.notice}</small>}
         <form className="composer" onSubmit={event => { event.preventDefault(); void send(prompt) }}>
+          <button className="composer-voice" type="button" onClick={voice.listen} disabled={thinking}
+            aria-label={voice.listening ? 'Stop microphone' : 'Start microphone'} aria-pressed={voice.listening}>
+            {voice.listening ? '■' : '🎙'}
+          </button>
+          {voice.canSpeak && messages.some(message => message.role === 'assistant' && message.content) &&
+            <button className="composer-voice" type="button" disabled={thinking}
+              onClick={() => voice.speak(messages.findLast(message => message.role === 'assistant')?.content ?? '')}
+              aria-label={voice.speaking ? 'Stop reading reply' : 'Read latest reply aloud'}>{voice.speaking ? '■' : '♫'}</button>}
           <input aria-label="Ask Genie" placeholder="Ask Genie to find your next meal…" maxLength={2000} value={prompt} onChange={event => setPrompt(event.target.value)} />
           <button className="primary" aria-label="Send message" disabled={thinking || ready === false || !prompt.trim()}>↑</button>
         </form>
@@ -440,12 +493,18 @@ function App() {
     {preview && <Modal title={highStep ? 'Approve high-value order' : 'Review your order'} close={() => setPreview(null)}>
       <p><b>{preview.restaurant?.name}</b> · {preview.etaMinutes} min estimated delivery</p>
       <p>Deliver to {preview.address}</p>
+      <small>Preview expires at {new Date(preview.expiresAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })} IST</small>
       {preview.items.map(item => <p key={item.id}>{item.quantity} × {item.name} <b>{rupees(item.lineTotalPaise)}</b></p>)}
       <Breakdown cart={preview} />
       <p>{preview.safety.allergyNotice}</p>
       {highStep && <p>Confirm that you explicitly approve the total of {rupees(preview.totalPaise)}.</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <button className="primary" disabled={busy} onClick={() => void approve()}>{highStep ? 'Approve high-value total' : 'Confirm simulated order'}</button>
+      {previewSource === 'genie' && <button className="text-button" disabled={busy} onClick={() => setPreview(null)}>Reply in chat</button>}
+      {error && <button className="text-button" disabled={busy} onClick={() => {
+        if (previewSource === 'genie') { setPreview(null); void send('preview my order') }
+        else void review()
+      }}>Refresh preview</button>}
     </Modal>}
   </div>
 }

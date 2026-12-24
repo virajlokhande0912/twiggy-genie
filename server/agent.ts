@@ -2,14 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { APICallError, RetryError, jsonSchema, streamText, stepCountIs, tool, type ToolSet } from 'ai'
 import type { Database } from './db.js'
-import { Problem, constraintsInput } from './domain.js'
+import { Problem, uuid } from './domain.js'
 import { highValueAcknowledgement, type Preview } from './commerce.js'
 import { connectMcp, toolDefinitions } from './mcp.js'
+import { approvalIntent, clearCartIntent, extractConstraints, requestedQuantity } from './chat-intent.js'
 
-type State = 'discovery' | 'cart_editing' | 'preview' | 'awaiting_confirmation' | 'high_value_confirmation' | 'placement' | 'tracking'
+type State = 'discovery' | 'cart_editing' | 'preview' | 'awaiting_confirmation' | 'high_value_confirmation' | 'placement' | 'tracking' | 'awaiting_cancellation'
 type Message = { role: 'user' | 'assistant'; content: string }
+type Pending = (Preview & { highValueChallenge?: string }) | { cancelOrderId: string; expiresAt: string }
 type Conversation = {
-  id: string; title: string; state: State; messages: Message[]; pending: Preview | null; version: number
+  id: string; title: string; state: State; messages: Message[]; pending: Pending | null; version: number
 }
 type Emit = (event: string, value: unknown) => void
 function providerProblem(error: unknown) {
@@ -48,28 +50,6 @@ export async function startConversation(db: Database, userId: string, text: stri
   await db.query('INSERT INTO conversations (id,user_id,title) VALUES ($1,$2,$3)', [id, userId, text.slice(0, 55)])
   return conversation(db, userId, id)
 }
-function extractConstraints(text: string) {
-  const max = text.match(/(?:under|at most|up to|budget(?: of)?|below|within|max(?:imum)?)\s*(₹|rs\.?\s*)?\s*(\d[\d,]{0,7})(?!\d)/i)
-  const maxTail = max ? text.slice((max.index ?? 0) + max[0].length) : ''
-  const hinglishBudget = text.match(/(?:₹\s*)?(\d[\d,]{0,7})\s*(?:rupees?|rupay[ae]?|rs\.?)?\s+ke\s+andar\b/i)
-  const budget = max && (max[1] || !/^\s*(?:minutes?|mins?|hours?|km)\b/i.test(maxTail))
-    ? Number(max[2].replaceAll(',', '')) : hinglishBudget ? Number(hinglishBudget[1].replaceAll(',', '')) : undefined
-  const eta = text.match(/(?:in|within|under|arriv\w* in)\s+(\d{1,3})\s*(?:minutes?|mins?)\b/i)
-  const diet = /\bjain\b/i.test(text) ? 'jain' : /\beggetarian\b/i.test(text) ? 'eggetarian' :
-    /(?<!non[-\s])\b(?:vegetarian|veg|shakahari)\b/i.test(text) ? 'veg' : undefined
-  const mild = /\b(?:mild|not spicy|zyada teekha nahi)\b/i.test(text)
-  const spicy = /\b(?:spicy|teekha|tikha)\b/i.test(text) && !/\b(?:less spicy|kam teekha)\b/i.test(text)
-  const minSpice = spicy && !mild ? 3 : undefined
-  const maxSpice = mild ? 2 : undefined
-  const allergens: string[] = []
-  for (const label of ['peanuts?', 'groundnuts?', 'moongfali', 'mungfali', 'tree[ -]nuts?', 'dairy', 'milk', 'eggs?', 'shellfish', 'soy', 'gluten']) {
-    if (new RegExp(`(?:\\bno\\s+|\\bwithout\\s+|\\ballergic to\\s+|\\bavoid\\s+)(?:[^.!?;,]{0,35}\\b)?(${label})\\b|\\b(${label})[- ]free\\b|\\b(${label})\\s+(?:bilkul\\s+)?(?:nahi|nahin|mat)\\b`, 'i').test(text)) {
-      allergens.push(label.replace('?', '').replace('[ -]', '_'))
-    }
-  }
-  const parsed = constraintsInput.safeParse({ budget, maxEta: eta ? Number(eta[1]) : undefined, diet, allergens, minSpice, maxSpice })
-  return parsed.success && (budget || eta || diet || allergens.length || minSpice || maxSpice) ? parsed.data : null
-}
 function modelData(name: string, result: Record<string, unknown> | undefined) {
   if (!result) return {}
   if (name === 'search_restaurants' && result.data) {
@@ -100,21 +80,122 @@ export class Agent {
   get available() { return Boolean(this.modelId && this.key) }
 
   async chat(userId: string, token: string, text: string, id: string | undefined, signal: AbortSignal, emit: Emit) {
-    if (!this.modelId || !this.key) throw new Problem('MODEL_UNAVAILABLE', 'Genie is offline. You can browse and order directly from the catalogue.', 503)
     const session = id ? await conversation(this.db, userId, id) : await startConversation(this.db, userId, text)
     session.messages = [...session.messages.slice(-29), { role: 'user', content: text }]
-    session.pending = null
+    emit('conversation', { id: session.id })
+    const reply = async (message: string, event?: 'order' | 'preview', data?: unknown) => {
+      session.messages = [...session.messages.slice(-29), { role: 'assistant', content: message }]
+      await save(this.db, userId, session)
+      emit('text', message)
+      if (event) emit(event, data)
+    }
+    const discardPreview = async () => {
+      const pending = session.pending
+      if (pending && 'confirmationId' in pending) {
+        await this.db.query('UPDATE confirmations SET expires_at=$3 WHERE user_id=$1 AND id=$2 AND consumed_at IS NULL',
+          [userId, pending.confirmationId, this.now()])
+      }
+      session.pending = null
+    }
+    const askingToManage = text.trim().match(/^(?:please[ ,]+)?(track|cancel)\s+(?:(?:my|the)\s+)?(?:latest\s+)?order(?:\s+(?:id\s+)?([a-z0-9-]+))?[.!]?$/i)
+    if (askingToManage && !(session.state === 'awaiting_cancellation' && approvalIntent(text) === 'approve')) {
+      try {
+        const orderId = askingToManage[2]
+        const order = await this.callCheckout('track_order', token, orderId ? { orderId: uuid.parse(orderId) } : {}, signal, emit)
+        await discardPreview()
+        session.state = 'tracking'
+        if (askingToManage[1].toLowerCase() === 'track') return reply(`Your order is ${String(order.status).toLowerCase().replaceAll('_', ' ')}.`, 'order', order)
+        if (!['PLACED', 'ACCEPTED', 'PREPARING'].includes(String(order.status))) {
+          return reply('That order can no longer be cancelled.', 'order', order)
+        }
+        session.state = 'awaiting_cancellation'
+        session.pending = { cancelOrderId: String(order.id), expiresAt: new Date(this.now().getTime() + 120_000).toISOString() }
+        return reply(`Cancel order ${String(order.id)} from ${(order.cart as Preview).restaurant?.name ?? 'your restaurant'}? Reply yes or no.`)
+      } catch (error) {
+        if (error instanceof Problem && error.code === 'ORDER_NOT_FOUND') return reply('No matching order was found in your account.')
+        throw error
+      }
+    }
+    if (session.pending) {
+      const action = approvalIntent(text)
+      const pending = session.pending
+      if (action === 'decline') {
+        await discardPreview()
+        session.state = 'discovery'
+        return reply('I left the order unchanged.')
+      }
+      if (action === 'approve' || action === 'high') {
+        if (Date.parse(pending.expiresAt) <= this.now().getTime()) {
+          await discardPreview()
+          session.state = 'discovery'
+          return reply('That approval expired. Ask me to prepare it again.')
+        }
+        if ('cancelOrderId' in pending) {
+          if (action !== 'approve') return reply('Please reply yes or no to the cancellation.')
+          try {
+            const order = await this.callCheckout('cancel_order', token, { orderId: pending.cancelOrderId }, signal, emit)
+            session.pending = null
+            session.state = 'tracking'
+            return reply('Your order was cancelled.', 'order', order)
+          } catch (error) {
+            if (!(error instanceof Problem)) throw error
+            session.pending = null
+            session.state = 'tracking'
+            return reply(error.message)
+          }
+        }
+        if (session.state === 'high_value_confirmation' && action !== 'high') {
+          return reply('For the separate high-value step, type “I approve the high-value total” or use the confirmation button.')
+        }
+        if (session.state !== 'high_value_confirmation' && action === 'high') return reply('Please approve the order preview first.')
+        try {
+          const result = await this.confirmPreview(session, token, action === 'high', signal, emit)
+          return 'requiresHighValue' in result
+            ? reply(`Total ₹${pending.totalPaise / 100}. Type “I approve the high-value total” or use the second approval button.`, 'preview', {
+              ...pending, highValueChallenge: undefined, secondApproval: true,
+            })
+            : reply('Your simulated order was placed. Track it in Orders.', 'order', result.order)
+        } catch (error) {
+          if (!(error instanceof Problem)) throw error
+          session.pending = null
+          session.state = 'discovery'
+          return reply(error.message)
+        }
+      }
+      if (action === 'ambiguous') return reply('Please reply yes to confirm, no to decline, or tell me what to change.')
+    } else if (approvalIntent(text) === 'approve' || approvalIntent(text) === 'high') {
+      return reply('There is no active preview to approve. Ask me to preview the order first.')
+    }
+    if (/^(?:please )?(?:preview(?: (?:my|the) order)?|review(?: (?:my|the) order)?|checkout)[.!]?$/i.test(text.trim())) {
+      await discardPreview()
+      try {
+        const preview = await this.callCheckout('preview_order', token, {}, signal, emit) as unknown as Preview
+        session.pending = preview
+        session.state = 'awaiting_confirmation'
+        return reply('Review your order and confirm when ready.', 'preview', preview)
+      } catch (error) {
+        if (error instanceof Problem) return reply(error.message)
+        throw error
+      }
+    }
+    await discardPreview()
     session.state = 'discovery'
     await save(this.db, userId, session)
-    emit('conversation', { id: session.id })
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(55_000)])
     const client = await connectMcp(this.endpoint, token, timeout)
     let calls = 0
     let answer = ''
     const run = async (name: keyof typeof toolDefinitions, arguments_: Record<string, unknown>) => {
       if (++calls > 12) return { error: { code: 'TOOL_LIMIT', message: 'Tool limit reached for this turn.' } }
+      if (name === 'search_restaurants' && /\b(?:this time of day|right now suggestions|meal for now)\b/i.test(text)) {
+        arguments_ = { ...arguments_, mealPeriod: 'now' }
+      }
+      if (name === 'edit_cart' && (arguments_.edit as { operation?: string } | undefined)?.operation === 'replace' &&
+          /\b(?:less spicy|milder)\b/i.test(text)) {
+        arguments_ = { ...arguments_, edit: { ...(arguments_.edit as object), lessSpicy: true } }
+      }
       if (name === 'edit_cart' && (arguments_.edit as { operation?: string } | undefined)?.operation === 'clear' &&
-          !/\b(?:clear|empty|reset|start over)\b/i.test(text)) {
+          !clearCartIntent(text)) {
         return { error: { code: 'CLEAR_APPROVAL_REQUIRED', message: 'Ask the user to explicitly clear the existing cart.' } }
       }
       const callId = randomUUID()
@@ -155,8 +236,38 @@ export class Agent {
     }
     try {
       const explicit = extractConstraints(text)
-      if (explicit) await run('set_cart_constraints', explicit)
+      if (explicit) {
+        const changed = await run('edit_cart', { edit: { operation: 'constraints', constraints: explicit, revise: true } })
+        const error = changed.error as { message?: string } | undefined
+        if (error) { answer = error.message ?? 'The requested constraints could not be applied.'; emit('text', answer); return }
+      }
+      const quantity = requestedQuantity(text)
+      const removeMatch = text.trim().match(/^remove (?:the )?(first|second|third|fourth|fifth|\d{1,2}(?:st|nd|rd|th)?) (?:item|dish)[.!]?$/i)
+      const clearMatch = clearCartIntent(text)
+      if (quantity !== undefined || removeMatch || clearMatch) {
+        const state = await run('view_cart', {})
+        const cart = state.data as Preview | undefined
+        const ordinal = ['first', 'second', 'third', 'fourth', 'fifth']
+        const position = removeMatch ? Number.parseInt(removeMatch[1]) || ordinal.indexOf(removeMatch[1].toLowerCase()) + 1 : 1
+        const item = cart?.items[position - 1]
+        if (!clearMatch && (!item || (quantity !== undefined && cart?.items.length !== 1))) {
+          answer = 'Which dish should I update? Please give its name or cart position.'
+        } else if (cart) {
+          const edit = clearMatch ? { operation: 'clear', resetPreferences: true }
+            : removeMatch ? { operation: 'remove', dishId: item!.id }
+            : { operation: 'set', dishId: item!.id, quantity }
+          const changed = await run('edit_cart', { edit, expectedVersion: cart.version })
+          answer = (changed.error as { message?: string } | undefined)?.message
+            ?? (clearMatch ? 'The cart is clear. What would you like next?' : 'The cart is updated. Ask for a fresh preview before confirming.')
+        }
+        answer ||= 'I could not read your cart. Please try again.'
+        emit('text', answer)
+        return
+      }
+      if (!this.modelId || !this.key) throw new Problem('MODEL_UNAVAILABLE', 'Genie is offline. You can browse and order directly from the catalogue.', 503)
       const tools: ToolSet = {}
+      const browseOnly = /^(?:please\s+)?(?:find|show|suggest|recommend|browse|list|what)\b/i.test(text.trim()) &&
+        !/\b(?:order|add|remove|replace|swap|buy|checkout)\b/i.test(text)
       const discovered = await client.listTools({}, { timeout: 8000, signal: timeout })
       for (const { name, inputSchema } of discovered.tools) {
         if (!Object.hasOwn(toolDefinitions, name) || name === 'place_order' || name === 'cancel_order') continue
@@ -165,7 +276,16 @@ export class Agent {
         tools[key] = tool({
           description: definition.description,
           inputSchema: jsonSchema<Record<string, unknown>>(inputSchema as Parameters<typeof jsonSchema>[0]),
-          execute: input => run(key, input),
+          execute: input => {
+            if (browseOnly && ['add_to_cart', 'edit_cart', 'preview_order'].includes(key)) {
+              return { error: { code: 'BROWSE_ONLY', message: 'The current user asked to browse. Keep the cart unchanged.' } }
+            }
+            if (key === 'edit_cart') {
+              const edit = input.edit as Record<string, unknown> | undefined
+              if (edit?.revise || edit?.resetPreferences) return { error: { code: 'EXPLICIT_REVISION_REQUIRED', message: 'Only a current user request can revise preferences.' } }
+            }
+            return run(key, input)
+          },
         })
       }
       const provider = createGoogleGenerativeAI({ apiKey: this.key })
@@ -196,44 +316,56 @@ export class Agent {
     }
   }
 
-  async approve(userId: string, token: string, id: string, confirmationId: string, highValue: boolean) {
-    const session = await conversation(this.db, userId, id)
+  private async callCheckout(name: 'place_order' | 'track_order' | 'cancel_order' | 'preview_order', token: string,
+    args: Record<string, unknown>, signal?: AbortSignal, emit?: Emit) {
+    const client = await connectMcp(this.endpoint, token, signal)
+    const callId = randomUUID()
+    const start = performance.now()
+    emit?.('tool', { callId, name, state: 'running', keys: Object.keys(args) })
+    try {
+      const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 8000, signal })
+      const output = result.structuredContent as Record<string, unknown> | undefined
+      emit?.('tool', { callId, name, state: result.isError ? 'failed' : 'completed', ms: Math.round(performance.now() - start), summary: summarize(name, output) })
+      const error = output?.error as { code?: string; message?: string } | undefined
+      if (result.isError || !output?.data) throw new Problem(error?.code ?? 'ORDER_FAILED', error?.message ?? 'The order action did not finish.', 409)
+      return output.data as Record<string, unknown>
+    } finally {
+      await client.close().catch(() => undefined)
+    }
+  }
+
+  private async confirmPreview(session: Conversation, token: string, highValue: boolean, signal?: AbortSignal, emit?: Emit) {
     const pending = session.pending
-    if (!pending || pending.confirmationId !== confirmationId || Date.parse(pending.expiresAt) <= this.now().getTime()) {
+    if (!pending || 'cancelOrderId' in pending || Date.parse(pending.expiresAt) <= this.now().getTime()) {
       throw new Problem('STALE_CONFIRMATION', 'Open a fresh order preview.', 409)
     }
     if (pending.highValue && session.state === 'awaiting_confirmation' && !highValue) {
+      const step = await this.callCheckout('place_order', token, { confirmationId: pending.confirmationId, beginHighValue: true }, signal, emit)
+      pending.highValueChallenge = uuid.parse(step.highValueChallenge)
       session.state = 'high_value_confirmation'
-      await save(this.db, userId, session)
       return { requiresHighValue: true as const }
     }
-    if ((pending.highValue && (session.state !== 'high_value_confirmation' || !highValue)) ||
-        (!pending.highValue && session.state !== 'awaiting_confirmation')) {
+    if ((pending.highValue && (session.state !== 'high_value_confirmation' || !highValue || !pending.highValueChallenge)) ||
+        (!pending.highValue && (session.state !== 'awaiting_confirmation' || highValue))) {
       throw new Problem('APPROVAL_STATE', 'Review and approve this preview first.', 409)
     }
-    session.state = 'placement'
-    await save(this.db, userId, session)
-    try {
-      const client = await connectMcp(this.endpoint, token)
-      try {
-        const response = await client.callTool({ name: 'place_order', arguments: {
-          confirmationId, ...(pending.highValue ? { highValueAcknowledgement } : {}),
-        } }, undefined, { timeout: 8000 })
-        const output = response.structuredContent as Record<string, unknown> | undefined
-        if (response.isError) {
-          const error = output?.error as { code?: string; message?: string } | undefined
-          throw new Problem(error?.code ?? 'ORDER_FAILED', error?.message ?? 'Could not place the order.', 409)
-        }
-        session.state = 'tracking'
-        session.messages = [...session.messages.slice(-29), { role: 'assistant', content: 'Your simulated order was placed. Track it in Orders.' }]
-        return { order: output?.data }
-      } finally {
-        await client.close().catch(() => undefined)
-      }
-    } finally {
-      if (session.state === 'placement') session.state = 'discovery'
-      session.pending = null
-      await save(this.db, userId, session)
+    const order = await this.callCheckout('place_order', token, {
+      confirmationId: pending.confirmationId,
+      ...(pending.highValue ? { highValueAcknowledgement, highValueChallenge: pending.highValueChallenge } : {}),
+    }, signal, emit)
+    session.state = 'tracking'
+    session.pending = null
+    return { order }
+  }
+
+  async approve(userId: string, token: string, id: string, confirmationId: string, highValue: boolean) {
+    const session = await conversation(this.db, userId, id)
+    if (!session.pending || !('confirmationId' in session.pending) || session.pending.confirmationId !== confirmationId) {
+      throw new Problem('STALE_CONFIRMATION', 'Open a fresh order preview.', 409)
     }
+    const result = await this.confirmPreview(session, token, highValue)
+    if ('order' in result) session.messages = [...session.messages.slice(-29), { role: 'assistant', content: 'Your simulated order was placed. Track it in Orders.' }]
+    await save(this.db, userId, session)
+    return result
   }
 }

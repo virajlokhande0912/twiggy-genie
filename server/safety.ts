@@ -63,6 +63,13 @@ function minutes(value: string) {
   const [hour, minute] = value.split(':').map(Number)
   return hour * 60 + minute
 }
+export function indianMealPeriod(now: Date) {
+  const hour = Math.floor(minutes(indiaTime.format(now)) / 60)
+  if (hour >= 5 && hour < 11) return 'breakfast' as const
+  if (hour >= 11 && hour < 16) return 'lunch' as const
+  if (hour >= 16 && hour < 19) return 'snacks' as const
+  return 'dinner' as const
+}
 export function isOpen(restaurant: Pick<Restaurant, 'open_hours' | 'is_open'>, now: Date) {
   const [start, end] = restaurant.open_hours.split('-').map(minutes)
   const current = minutes(indiaTime.format(now))

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Database, Sql } from './db.js'
-import { getProfile } from './auth.js'
+import { estimateLocation, getProfile } from './auth.js'
 import { dishCard, restaurantById, restaurantCard } from './catalogue.js'
 import { Problem, type CartLine, type Constraints, type Dish, type Edit, type Profile } from './domain.js'
 import { allergyNotice, dishProblem, effective, highValuePaise, isOpen, mergeConstraints, travelMinutes } from './safety.js'
@@ -9,6 +9,7 @@ type CartRow = { id: string; version: number; items: CartLine[]; constraints: Co
 type Confirmation = {
   cart_id: string; cart_version: number; profile_version: number
   total_paise: number; address: string; expires_at: Date; consumed_at: Date | null
+  high_value_challenge: string | null
 }
 const stages = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'] as const
 type Stage = typeof stages[number]
@@ -34,7 +35,7 @@ async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
     : []
   const byId = new Map(rows.map(row => [row.id, row]))
   const restaurant = rows.length ? await restaurantById(sql, rows[0].restaurant_id) : null
-  const travel = restaurant ? travelMinutes(restaurant, profile) : 0
+  const travel = restaurant ? travelMinutes(restaurant, await estimateLocation(sql, profile)) : 0
   const issues: { code: string; message: string }[] = []
   const items = cart.items.flatMap(line => {
     const dish = byId.get(line.dishId)
@@ -63,6 +64,7 @@ async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
   return {
     version: cart.version, items, restaurant: restaurant ? restaurantCard(restaurant, now) : null,
     subtotalPaise, deliveryPaise: 0, taxPaise: 0, totalPaise: subtotalPaise, etaMinutes,
+    etaLocation: (profile.lat === null ? 'city-centre' : 'provided-coordinates') as 'city-centre' | 'provided-coordinates',
     safety: {
       diet: rules.diet, allergens: rules.allergens, maxBudgetPaise: rules.maxPaise ?? null, maxEta: rules.maxEta ?? null,
       ...(rules.minSpice === undefined ? {} : { minSpice: rules.minSpice }),
@@ -85,9 +87,21 @@ function editCart(previous: CartRow, edit: Edit, keepConstraints: boolean): Cart
   let constraints = previous.constraints
   if (edit.operation === 'clear') {
     items.clear()
-    if (!keepConstraints) constraints = {}
+    if (!keepConstraints || edit.resetPreferences) constraints = {}
   } else if (edit.operation === 'constraints') {
     constraints = mergeConstraints(constraints, edit.constraints)
+    if (edit.revise) {
+      for (const key of ['budget', 'maxEta'] as const) {
+        if (edit.constraints[key] !== undefined) constraints[key] = edit.constraints[key]
+      }
+      if (edit.constraints.minSpice !== undefined || edit.constraints.maxSpice !== undefined) {
+        constraints.minSpice = edit.constraints.minSpice
+        constraints.maxSpice = edit.constraints.maxSpice
+      }
+    }
+    if ((constraints.minSpice ?? 0) > (constraints.maxSpice ?? 5)) {
+      throw new Problem('CONSTRAINT_CONFLICT', 'The spice limits conflict. Specify a new spice preference.', 409)
+    }
   } else if (edit.operation === 'add') {
     items.set(edit.dishId, (items.get(edit.dishId) ?? 0) + edit.quantity)
   } else {
@@ -150,6 +164,21 @@ export class Commerce {
       }
       const next = editCart(previous, edit, keepConstraints)
       const current = await hydrate(sql, profile, next, this.now())
+      if (edit.operation === 'replace') {
+        const existing = await hydrate(sql, profile, previous, this.now())
+        if (existing.restaurant?.id !== current.restaurant?.id) {
+          throw new Problem('RESTAURANT_CONFLICT', 'Clear the cart explicitly before switching restaurants.', 409)
+        }
+      const from = existing.items.find(item => item.id === edit.dishId)
+      const to = current.items.find(item => item.id === edit.replacementId)
+      if (edit.lessSpicy && from && to && to.spice >= from.spice) {
+        throw new Problem('SPICE_LIMIT', 'Choose a replacement with a lower spice level.', 409)
+      }
+      }
+      if (edit.operation === 'constraints' && edit.revise && edit.constraints.budget !== undefined &&
+          profile.budget_paise !== null && edit.constraints.budget * 100 > profile.budget_paise) {
+        throw new Problem('PROFILE_BUDGET_LIMIT', 'This budget exceeds your profile limit. Change it explicitly in Profile.', 409)
+      }
       if (edit.operation !== 'constraints') validateCart(current)
       await sql.query('UPDATE carts SET version=$2,items=$3,constraints=$4 WHERE id=$1', [
         next.id, next.version, JSON.stringify(next.items), JSON.stringify(next.constraints),
@@ -175,7 +204,7 @@ export class Commerce {
       return { ...cart, address: profile.address, expiresAt: expiresAt.toISOString(), confirmationId, highValue: cart.totalPaise > highValuePaise }
     })
   }
-  async place(id: string, confirmationId: string, acknowledgement?: string) {
+  async place(id: string, confirmationId: string, acknowledgement?: string, challenge?: string, beginHighValue = false) {
     return this.db.transaction(async sql => {
       const profile = await getProfile(sql, id, true)
       const row = await cartRow(sql, id)
@@ -196,8 +225,17 @@ export class Commerce {
         confirmationId, JSON.stringify(snapshot(cart)), cart.totalPaise,
       ])
       if (!unchanged) throw new Problem('STALE_CONFIRMATION', 'The catalogue changed. Preview again.', 409)
-      if (cart.totalPaise > highValuePaise && acknowledgement !== highValueAcknowledgement) {
-        throw new Problem('HIGH_VALUE_ACK_REQUIRED', 'Explicitly acknowledge the high-value total before placing the order.', 409)
+      if (beginHighValue) {
+        if (cart.totalPaise <= highValuePaise || acknowledgement || challenge) {
+          throw new Problem('INVALID_APPROVAL_STAGE', 'Start the second approval only after reviewing a high-value preview.', 409)
+        }
+        const highValueChallenge = confirmation.high_value_challenge ?? randomUUID()
+        await sql.query('UPDATE confirmations SET high_value_challenge=$2 WHERE id=$1', [confirmationId, highValueChallenge])
+        return { requiresHighValue: true as const, highValueChallenge, confirmationId, totalPaise: cart.totalPaise }
+      }
+      if (cart.totalPaise > highValuePaise && (acknowledgement !== highValueAcknowledgement ||
+          !challenge || challenge !== confirmation.high_value_challenge)) {
+        throw new Problem('HIGH_VALUE_ACK_REQUIRED', 'Start and explicitly confirm the separate high-value approval.', 409)
       }
       const schedule = createSchedule(now, cart.etaMinutes!, this.simulationSpeed)
       const [order] = await sql.query<OrderRow>(`INSERT INTO orders

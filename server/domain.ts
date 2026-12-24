@@ -25,6 +25,7 @@ export const constraintsInput = z.strictObject({
 export const filterInput = constraintsInput.extend({
   query: z.string().trim().max(120).optional(), city: profileInput.shape.city.optional(),
   cuisine: z.string().trim().max(60).optional(),
+  mealPeriod: z.enum(['now', 'breakfast', 'lunch', 'snacks', 'dinner']).optional(),
   jain: z.boolean().optional(), minPrice: money.optional(), maxPrice: money.optional(),
   minRating: z.number().min(0).max(5).optional(), openOnly: z.boolean().default(true),
   page: z.number().int().min(1).max(100).default(1),
@@ -35,9 +36,9 @@ export const cartInput = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('add'), dishId, quantity: quantity.default(1) }),
   z.strictObject({ operation: z.literal('set'), dishId, quantity }),
   z.strictObject({ operation: z.literal('remove'), dishId }),
-  z.strictObject({ operation: z.literal('replace'), dishId, replacementId: dishId, quantity: quantity.optional() }),
-  z.strictObject({ operation: z.literal('clear') }),
-  z.strictObject({ operation: z.literal('constraints'), constraints: constraintsInput }),
+  z.strictObject({ operation: z.literal('replace'), dishId, replacementId: dishId, quantity: quantity.optional(), lessSpicy: z.boolean().optional() }),
+  z.strictObject({ operation: z.literal('clear'), resetPreferences: z.boolean().optional() }),
+  z.strictObject({ operation: z.literal('constraints'), constraints: constraintsInput, revise: z.boolean().optional() }),
 ])
 export type Constraints = z.infer<typeof constraintsInput>
 export type Filter = z.infer<typeof filterInput>

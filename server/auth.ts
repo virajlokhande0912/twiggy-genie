@@ -30,6 +30,10 @@ async function cityLocation(sql: Sql, name: string) {
   if (!row) throw new Problem('INVALID_CITY', 'Choose a city from the Twiggy catalogue.')
   return row
 }
+export async function estimateLocation(sql: Sql, profile: Profile, city = profile.city) {
+  if (profile.city.toLowerCase() === city.toLowerCase() && profile.lat !== null && profile.lng !== null) return profile
+  return { ...profile, ...await cityLocation(sql, city) }
+}
 export async function updateProfile(db: Database, id: string, profile: z.infer<typeof profileInput>) {
   return db.transaction(async sql => {
     await getProfile(sql, id, true)

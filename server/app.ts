@@ -1,6 +1,6 @@
 import express, { type Request, type Response } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
@@ -11,13 +11,19 @@ import { Commerce, highValueAcknowledgement } from './commerce.js'
 import type { Database } from './db.js'
 import { cartInput, evaluatorInput, filterInput, problem, Problem, profileInput, restaurantId, uuid } from './domain.js'
 import { handleMcp } from './mcp.js'
+import { acquireTurn, limitRequests } from './coordination.js'
+import { mergeConstraints } from './safety.js'
+import type { Constraints, Filter } from './domain.js'
 
 type Config = {
   secret: string | Uint8Array; origin: string; mcpUrl: string; secure?: boolean; proxyHops?: number
   now?: () => Date; confirmationSeconds?: number; simulationSpeed?: number; model?: string; googleKey?: string
 }
 const cookie = 'twiggy_session'
-const checkout = z.strictObject({ confirmationId: uuid, highValueAcknowledgement: z.literal(highValueAcknowledgement).optional() })
+const checkout = z.strictObject({
+  confirmationId: uuid, highValueAcknowledgement: z.literal(highValueAcknowledgement).optional(),
+  highValueChallenge: uuid.optional(), beginHighValue: z.boolean().optional(),
+})
 const chat = z.strictObject({ conversationId: uuid.optional(), text: z.string().trim().min(1).max(2000) })
 const approve = z.strictObject({ confirmationId: uuid, highValue: z.boolean().default(false) })
 
@@ -54,11 +60,15 @@ export function makeApp(db: Database, config: Config) {
   const auth = new Auth(db, config.secret)
   const commerce = new Commerce(db, config.now, config.confirmationSeconds, config.simulationSpeed)
   const agent = new Agent(db, config.mcpUrl, config.model, config.googleKey, commerce.now)
-  const activeChats = new Set<string>()
   const streams = new Map<string, number>()
   const cookieOptions = { httpOnly: true, secure: Boolean(config.secure), sameSite: 'strict' as const, path: '/' }
   const verify = (req: Request) => auth.verify(token(req))
   const user = async (req: Request) => (await verify(req)).id
+  const ipScope = (req: Request) => createHash('sha256').update(req.ip ?? 'unknown').digest('hex')
+  const activeFilters = async (id: string, filter: Filter): Promise<Filter> => {
+    const [row] = await db.query<{ constraints: Constraints }>('SELECT constraints FROM carts WHERE user_id=$1', [id])
+    return { ...filter, ...mergeConstraints(row?.constraints ?? {}, filter) }
+  }
   const limiter = (limit: number, windowMs: number) => rateLimit({
     windowMs, limit, standardHeaders: 'draft-8', legacyHeaders: false,
     handler: (_req, res) => res.status(429).json({ error: { code: 'RATE_LIMIT', message: 'Please wait before trying again.' } }),
@@ -99,7 +109,9 @@ export function makeApp(db: Database, config: Config) {
     res.clearCookie(cookie, cookieOptions).status(204).end()
   })
   app.post('/api/eval/token', limiter(80, 60_000), async (req, res) => {
-    res.json({ token: await auth.evaluator(evaluatorInput.parse(req.body)) })
+    const input = evaluatorInput.parse(req.body)
+    await limitRequests(db, `evaluator:${ipScope(req)}`, 60)
+    res.json({ token: await auth.evaluator(input) })
   })
   app.get('/api/profile', async (req, res) => res.json(await getProfile(db, await user(req))))
   app.put('/api/profile', async (req, res) => res.json(await updateProfile(db, await user(req), profileInput.parse(req.body))))
@@ -108,15 +120,20 @@ export function makeApp(db: Database, config: Config) {
     await db.query('UPDATE users SET memory_since=now() WHERE id=$1', [await user(req)])
     res.status(204).end()
   })
-  app.get('/api/restaurants', async (req, res) => res.json(await search(db, await getProfile(db, await user(req)), filters(req.query), commerce.now())))
+  app.get('/api/restaurants', async (req, res) => {
+    const id = await user(req)
+    res.json(await search(db, await getProfile(db, id), await activeFilters(id, filters(req.query)), commerce.now()))
+  })
   app.get('/api/restaurants/:id', async (req, res) => {
     await user(req)
     const row = await restaurantById(db, restaurantId.parse(req.params.id))
     res.json({ ...restaurantCard(row, commerce.now()), description: row.description })
   })
-  app.get('/api/restaurants/:id/menu', async (req, res) => res.json(
-    await menu(db, await getProfile(db, await user(req)), restaurantId.parse(req.params.id), filters(req.query), commerce.now()),
-  ))
+  app.get('/api/restaurants/:id/menu', async (req, res) => {
+    const id = await user(req)
+    res.json(await menu(db, await getProfile(db, id), restaurantId.parse(req.params.id),
+      await activeFilters(id, filters(req.query)), commerce.now()))
+  })
   app.get('/api/cart', async (req, res) => res.json(await commerce.cart(await user(req))))
   app.patch('/api/cart', async (req, res) => {
     const { edit, version } = z.strictObject({ edit: cartInput, version: z.number().int().min(0).optional() }).parse(req.body)
@@ -125,13 +142,16 @@ export function makeApp(db: Database, config: Config) {
   app.post('/api/orders/preview', async (req, res) => res.json(await commerce.preview(await user(req))))
   app.post('/api/orders', async (req, res) => {
     const input = checkout.parse(req.body)
-    res.status(201).json(await commerce.place(await user(req), input.confirmationId, input.highValueAcknowledgement))
+    const result = await commerce.place(await user(req), input.confirmationId, input.highValueAcknowledgement,
+      input.highValueChallenge, input.beginHighValue)
+    res.status('requiresHighValue' in result ? 200 : 201).json(result)
   })
   app.get('/api/orders', async (req, res) => res.json(await commerce.history(await user(req))))
   app.get('/api/orders/:id', async (req, res) => res.json(await commerce.order(await user(req), uuid.parse(req.params.id))))
   app.post('/api/orders/:id/cancel', async (req, res) => res.json(await commerce.order(await user(req), uuid.parse(req.params.id), true)))
   app.get('/api/live', async (req, res) => {
     const id = await user(req)
+    await limitRequests(db, `live:${id}`, 16)
     const orderId = req.query.orderId === undefined ? undefined : uuid.parse(req.query.orderId)
     if (orderId) await commerce.order(id, orderId)
     if ((streams.get(id) ?? 0) >= 4) throw new Problem('STREAM_LIMIT', 'Close an existing live tab.', 429)
@@ -176,9 +196,9 @@ export function makeApp(db: Database, config: Config) {
   app.post('/api/chat', limiter(100, 60_000), async (req, res) => {
     const identity = await verify(req)
     const input = chat.parse(req.body)
-    if (activeChats.has(identity.id)) throw new Problem('TURN_IN_PROGRESS', 'Wait for the current Genie response.', 409)
-    if (!agent.available) throw new Problem('MODEL_UNAVAILABLE', 'Genie is offline. Order directly from the catalogue.', 503)
-    activeChats.add(identity.id)
+    await limitRequests(db, `chat:ip:${ipScope(req)}`, 60)
+    await limitRequests(db, `chat:user:${identity.id}`, 20)
+    const release = await acquireTurn(db, identity.id)
     const abort = new AbortController()
     res.once('close', () => abort.abort())
     const emit = events(res)
@@ -189,7 +209,7 @@ export function makeApp(db: Database, config: Config) {
       emit('problem', { code: failure.code, message: failure.message })
       if (failure.status >= 500) console.error(JSON.stringify({ requestId: res.locals.requestId, code: failure.code }))
     } finally {
-      activeChats.delete(identity.id)
+      await release().catch(() => undefined)
       emit('done', {})
       res.end()
     }
@@ -197,7 +217,12 @@ export function makeApp(db: Database, config: Config) {
   app.post('/api/conversations/:id/approve', async (req, res) => {
     const identity = await verify(req)
     const input = approve.parse(req.body)
-    res.json(await agent.approve(identity.id, identity.token, uuid.parse(req.params.id), input.confirmationId, input.highValue))
+    const release = await acquireTurn(db, identity.id)
+    try {
+      res.json(await agent.approve(identity.id, identity.token, uuid.parse(req.params.id), input.confirmationId, input.highValue))
+    } finally {
+      await release().catch(() => undefined)
+    }
   })
   app.all('/mcp', limiter(900, 60_000), async (req, res) => {
     let identity

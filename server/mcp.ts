@@ -25,6 +25,7 @@ const cart = z.object({
   version: z.number(), items: z.array(dish.extend({ quantity, lineTotalPaise: z.number() })),
   restaurant: restaurant.nullable(), subtotalPaise: z.number(), deliveryPaise: z.number(),
   taxPaise: z.number(), totalPaise: z.number(), etaMinutes: z.number().nullable(),
+  etaLocation: z.enum(['city-centre', 'provided-coordinates']).optional(),
   safety: z.object({
     diet: z.string(), allergens: z.array(z.string()), maxBudgetPaise: z.number().nullable(),
     maxEta: z.number().nullable(), issues: z.array(z.object({ code: z.string(), message: z.string() })),
@@ -41,11 +42,12 @@ const order = z.object({
 const noInput = z.strictObject({})
 const searchOutput = z.object({
   ...paging, matches: z.array(restaurant.extend({ dishes: z.array(dish), dishCount: z.number(), etaMinutes: z.number() })),
+  mealPeriod: z.enum(['breakfast', 'lunch', 'snacks', 'dinner']).optional(),
 })
 const menuOutput = z.object({ ...paging, restaurant, matches: z.array(dish) })
 export const toolDefinitions = {
   search_restaurants: {
-    description: 'Search restaurant names, cuisines, or dish names in the delivery city. Returns eligible matching dishes. Budget and price filters are in rupees, returned prices are in paise. Spice is 0–5. ETA in minutes.',
+    description: 'Search restaurant names, cuisines, or dish names in the delivery city. Use mealPeriod=now for suggestions based on Indian local time, or choose breakfast, lunch, snacks, or dinner. Budget and price filters are in rupees, returned prices are in paise. Spice is 0–5. ETA in minutes.',
     input: filterInput, output: searchOutput, readOnly: true,
   },
   get_menu: {
@@ -63,8 +65,11 @@ export const toolDefinitions = {
   },
   place_order: {
     description: `Place a simulated order after the user explicitly approves the preview. Over ₹2,000 requires separate approval and highValueAcknowledgement equal to "${highValueAcknowledgement}".`,
-    input: z.strictObject({ confirmationId: uuid, highValueAcknowledgement: z.literal(highValueAcknowledgement).optional() }),
-    output: order, destructive: true,
+    input: z.strictObject({
+      confirmationId: uuid, highValueAcknowledgement: z.literal(highValueAcknowledgement).optional(),
+      highValueChallenge: uuid.optional(), beginHighValue: z.boolean().optional(),
+    }),
+    output: z.union([order, z.object({ requiresHighValue: z.literal(true), highValueChallenge: uuid, confirmationId: uuid, totalPaise: z.number() })]), destructive: true,
   },
   track_order: {
     description: 'Track a simulated order by ID, or omit the ID for the latest order.',
@@ -138,7 +143,8 @@ export async function handleMcp(req: Request, res: Response, service: Commerce, 
   register(server, 'add_to_cart', tools.add_to_cart, async input => service.edit(id, { operation: 'add', ...input }))
   register(server, 'view_cart', tools.view_cart, async () => service.cart(id))
   register(server, 'preview_order', tools.preview_order, async () => service.preview(id))
-  register(server, 'place_order', tools.place_order, async input => service.place(id, input.confirmationId, input.highValueAcknowledgement))
+  register(server, 'place_order', tools.place_order, async input =>
+    service.place(id, input.confirmationId, input.highValueAcknowledgement, input.highValueChallenge, input.beginHighValue))
   register(server, 'track_order', tools.track_order, async ({ orderId }) => {
     const result = orderId ? await service.order(id, orderId) : (await service.history(id))[0]
     if (!result) throw new Problem('ORDER_NOT_FOUND', 'You have no orders yet.', 404)

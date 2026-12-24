@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Database, Sql } from './db.js'
 import { estimateLocation, getProfile } from './auth.js'
 import { dishCard, restaurantById, restaurantCard } from './catalogue.js'
-import { Problem, type CartLine, type Constraints, type Dish, type Edit, type Profile } from './domain.js'
+import { Problem, toPaise, type CartLine, type Constraints, type Dish, type Edit, type Profile } from './domain.js'
 import { allergyNotice, dishProblem, effective, highValuePaise, isOpen, mergeConstraints, travelMinutes } from './safety.js'
 
 type CartRow = { id: string; version: number; items: CartLine[]; constraints: Constraints }
@@ -176,7 +176,7 @@ export class Commerce {
       }
       }
       if (edit.operation === 'constraints' && edit.revise && edit.constraints.budget !== undefined &&
-          profile.budget_paise !== null && edit.constraints.budget * 100 > profile.budget_paise) {
+          profile.budget_paise !== null && toPaise(edit.constraints.budget) > profile.budget_paise) {
         throw new Problem('PROFILE_BUDGET_LIMIT', 'This budget exceeds your profile limit. Change it explicitly in Profile.', 409)
       }
       if (edit.operation !== 'constraints') validateCart(current)

@@ -1,4 +1,4 @@
-import { Problem, type Constraints, type Dish, type Profile, type Restaurant } from './domain.js'
+import { Problem, toPaise, type Constraints, type Dish, type Profile, type Restaurant } from './domain.js'
 
 const aliases: Record<string, string> = {
   peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut', moongfali: 'peanut', mungfali: 'peanut',
@@ -11,10 +11,16 @@ const aliases: Record<string, string> = {
 }
 export function normalizeAllergens(values: string[]) {
   return [...new Set(values.map(value => value.trim().toLowerCase().replace(/[\s-]+/g, '_'))
-    .flatMap(value => value === 'nuts' ? ['tree_nut', 'peanut'] : [aliases[value] ?? value]))].sort()
+    .flatMap(value => value === 'nuts' ? ['tree_nut', 'peanut'] : [Object.hasOwn(aliases, value) ? aliases[value] : value]))].sort()
 }
 const known = new Set(['peanut', 'tree_nut', 'dairy', 'shellfish', 'egg', 'soy', 'gluten'])
 const strictness = ['nonveg', 'eggetarian', 'veg', 'jain'] as const
+
+export function catalogueAllergens(values: Dish['allergens']) {
+  if (values === null) return null
+  const labels = normalizeAllergens(values)
+  return labels.every(label => known.has(label)) ? labels : null
+}
 
 export function mergeConstraints(first: Constraints, second: Constraints) {
   const diet = strictness[Math.max(strictness.indexOf(first.diet ?? 'nonveg'), strictness.indexOf(second.diet ?? 'nonveg'))]
@@ -35,7 +41,7 @@ export function minimum(first?: number | null, second?: number | null) {
 export function effective(profile: Profile, constraints: Constraints) {
   return {
     ...mergeConstraints({ diet: profile.diet, allergens: profile.allergens }, constraints),
-    maxPaise: minimum(profile.budget_paise, constraints.budget === undefined ? undefined : constraints.budget * 100),
+    maxPaise: minimum(profile.budget_paise, constraints.budget === undefined ? undefined : toPaise(constraints.budget)),
   }
 }
 export function dishProblem(dish: Dish, rules: ReturnType<typeof effective>) {
@@ -44,8 +50,8 @@ export function dishProblem(dish: Dish, rules: ReturnType<typeof effective>) {
       (rules.diet === 'eggetarian' && dish.veg_type === 'nonveg')) {
     return new Problem('DIET_CONFLICT', 'This dish conflicts with the selected dietary preference.', 409)
   }
-  const allergens = dish.allergens === null ? null : normalizeAllergens(dish.allergens)
-  if (rules.allergens.length && (!allergens || [...rules.allergens, ...allergens].some(label => !known.has(label)))) {
+  const allergens = catalogueAllergens(dish.allergens)
+  if (rules.allergens.length && (!allergens || rules.allergens.some(label => !known.has(label)))) {
     return new Problem('ALLERGEN_UNKNOWN', 'The catalogue cannot verify the requested allergen restrictions.', 409)
   }
   if (rules.allergens.some(label => allergens?.includes(label) || (label === 'egg' && dish.veg_type === 'egg'))) {

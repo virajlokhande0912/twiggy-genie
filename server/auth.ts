@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs'
 import { jwtVerify, SignJWT } from 'jose'
 import { z } from 'zod'
 import type { Database, Sql } from './db.js'
-import { evaluatorInput, Problem, profileInput, uuid, type Profile } from './domain.js'
+import { evaluatorInput, Problem, profileInput, toPaise, uuid, type Profile } from './domain.js'
 import { normalizeAllergens } from './safety.js'
 
 const credentials = z.strictObject({
@@ -41,7 +41,7 @@ export async function updateProfile(db: Database, id: string, profile: z.infer<t
     await sql.query(`UPDATE users SET name=$2,city=$3,address=$4,lat=$5,lng=$6,diet=$7,allergens=$8,
       budget_paise=$9,profile_version=profile_version+1 WHERE id=$1`, [
       id, profile.name, city, profile.address, profile.lat ?? null, profile.lng ?? null, profile.diet,
-      normalizeAllergens(profile.allergens), profile.budget == null ? null : profile.budget * 100,
+      normalizeAllergens(profile.allergens), profile.budget == null ? null : toPaise(profile.budget),
     ])
     return getProfile(sql, id)
   })
@@ -86,7 +86,7 @@ export class Auth {
         (id,email,password_hash,name,city,address,lat,lng,diet,allergens,budget_paise)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (email) DO NOTHING RETURNING id`, [
         id, input.email, hash, profile.name, city, profile.address, profile.lat ?? null, profile.lng ?? null,
-        profile.diet, normalizeAllergens(profile.allergens), profile.budget == null ? null : profile.budget * 100,
+        profile.diet, normalizeAllergens(profile.allergens), profile.budget == null ? null : toPaise(profile.budget),
       ])
       if (!inserted.length) throw new Problem('EMAIL_IN_USE', 'An account already uses this email.', 409)
       await sql.query('INSERT INTO carts (id,user_id) VALUES ($1,$2)', [randomUUID(), id])
@@ -113,7 +113,7 @@ export class Auth {
       await sql.query(`INSERT INTO users (id,name,city,address,lat,lng,diet,allergens,budget_paise,evaluator_until)
         VALUES ($1,'Evaluator',$2,$3,$4,$5,$6,$7,$8,now()+interval '2 hours')`, [
         id, location.city, `Simulated delivery, ${location.city}`, location.lat, location.lng,
-        input.diet, normalizeAllergens(input.allergens), input.budget == null ? null : input.budget * 100,
+        input.diet, normalizeAllergens(input.allergens), input.budget == null ? null : toPaise(input.budget),
       ])
       await sql.query('INSERT INTO carts (id,user_id) VALUES ($1,$2)', [randomUUID(), id])
       return await this.issue(sql, id, 7200)

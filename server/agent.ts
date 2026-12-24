@@ -102,8 +102,9 @@ export class Agent {
       }
       session.pending = null
     }
+    const action = approvalIntent(text)
     const askingToManage = text.trim().match(/^(?:please[ ,]+)?(track|cancel)\s+(?:(?:my|the)\s+)?(?:latest\s+)?order(?:\s+(?:id\s+)?([a-z0-9-]+))?[.!]?$/i)
-    if (askingToManage && !(session.state === 'awaiting_cancellation' && approvalIntent(text) === 'approve')) {
+    if (askingToManage) {
       try {
         const orderId = askingToManage[2]
         const order = await this.callCheckout('track_order', token, orderId ? { orderId: uuid.parse(orderId) } : {}, signal, emit)
@@ -122,21 +123,26 @@ export class Agent {
       }
     }
     if (session.pending) {
-      const action = approvalIntent(text)
       const pending = session.pending
       if (action === 'decline') {
         await discardPreview()
         session.state = 'discovery'
         return reply('I left the order unchanged.')
       }
-      if (action === 'approve' || action === 'high') {
+      if (action === 'cancel' && !('cancelOrderId' in pending)) {
+        return reply('This preview would place an order. Reply no to decline it, or ask to cancel an existing order.')
+      }
+      if (action === 'place' && 'cancelOrderId' in pending) {
+        return reply('This request is for cancellation. Reply yes to cancel or no to leave the order as it is.')
+      }
+      if (action === 'approve' || action === 'place' || action === 'cancel' || action === 'high') {
         if (Date.parse(pending.expiresAt) <= this.now().getTime()) {
           await discardPreview()
           session.state = 'discovery'
           return reply('That approval expired. Ask me to prepare it again.')
         }
         if ('cancelOrderId' in pending) {
-          if (action !== 'approve') return reply('Please reply yes or no to the cancellation.')
+          if (action === 'high') return reply('Please reply yes or no to the cancellation.')
           try {
             const order = await this.callCheckout('cancel_order', token, { orderId: pending.cancelOrderId }, signal, emit)
             session.pending = null
@@ -168,7 +174,9 @@ export class Agent {
         }
       }
       if (action === 'ambiguous') return reply('Please reply yes to confirm, no to decline, or tell me what to change.')
-    } else if (approvalIntent(text) === 'approve' || approvalIntent(text) === 'high') {
+    } else if (action === 'cancel') {
+      return reply('There is no pending cancellation. Ask me to cancel an existing order first.')
+    } else if (action === 'approve' || action === 'place' || action === 'high') {
       return reply('There is no active preview to approve. Ask me to preview the order first.')
     }
     if (/^(?:please )?(?:preview(?: (?:my|the) order)?|review(?: (?:my|the) order)?|checkout)[.!]?$/i.test(text.trim())) {

@@ -3,7 +3,8 @@ import { z } from 'zod'
 export const diets = ['veg', 'jain', 'eggetarian', 'nonveg'] as const
 export const diet = z.enum(diets)
 export const allergenList = z.array(z.string().trim().min(1).max(40)).max(20)
-export const money = z.number().int().min(1).max(200_000)
+export const money = z.number().min(0.01).max(200_000).multipleOf(0.01)
+export const toPaise = (rupees: number) => Math.round(rupees * 100)
 export const restaurantId = z.string().regex(/^R\d{3}$/)
 export const dishId = z.string().regex(/^D\d{4}$/)
 export const uuid = z.uuid()

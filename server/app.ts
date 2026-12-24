@@ -41,8 +41,8 @@ function events(res: Response) {
     if (!res.writableEnded && !res.destroyed) res.write(`event: ${name}\ndata: ${JSON.stringify(value)}\n\n`)
   }
 }
-function filters(query: Request['query']) {
-  return filterInput.parse(Object.fromEntries(Object.entries(query).map(([key, value]) => {
+function filters(query: Request['query'], openOnly = true) {
+  return filterInput.parse({ openOnly, ...Object.fromEntries(Object.entries(query).map(([key, value]) => {
     if (typeof value !== 'string') throw new Problem('INVALID_INPUT', 'Use one value per filter.')
     if (['openOnly', 'jain'].includes(key)) return [key, value === 'true' ? true : value === 'false' ? false : value]
     if (key === 'allergens') return [key, value.split(',').filter(Boolean)]
@@ -50,7 +50,7 @@ function filters(query: Request['query']) {
       return [key, value === '' ? value : Number(value)]
     }
     return [key, value]
-  })))
+  })) })
 }
 
 export function makeApp(db: Database, config: Config) {
@@ -132,7 +132,7 @@ export function makeApp(db: Database, config: Config) {
   app.get('/api/restaurants/:id/menu', async (req, res) => {
     const id = await user(req)
     res.json(await menu(db, await getProfile(db, id), restaurantId.parse(req.params.id),
-      await activeFilters(id, filters(req.query)), commerce.now()))
+      await activeFilters(id, filters(req.query, false)), commerce.now()))
   })
   app.get('/api/cart', async (req, res) => res.json(await commerce.cart(await user(req))))
   app.patch('/api/cart', async (req, res) => {

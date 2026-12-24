@@ -4,7 +4,9 @@ import { normalizeAllergens } from './safety.js'
 export function approvalIntent(text: string) {
   const value = text.toLowerCase().trim().replace(/[.!।]+$/, '').replace(/[, ]+/g, ' ')
   if (/^(?:no|no thanks|no thank you|decline|don't place (?:it|(?:my|the) order)|nahin?|नहीं|mat karo)$/.test(value)) return 'decline'
-  if (/^(?:yes(?: please| (?:place|confirm|cancel)(?: (?:my|the))? (?:order|it))?|place (?:my|the) order|confirm|confirm order|approve|go ahead|(?:haan?|han)(?: (?:order|confirm|cancel) kar do)?|(?:हाँ|हां)(?: ऑर्डर कर दो)?)$/.test(value)) return 'approve'
+  if (/^(?:yes cancel(?: (?:my|the))? (?:order|it)|(?:haan?|han) cancel kar do)$/.test(value)) return 'cancel'
+  if (/^(?:(?:yes )?(?:place|confirm)(?: (?:my|the))? order|yes place it|(?:haan?|han) order kar do|(?:हाँ|हां) ऑर्डर कर दो)$/.test(value)) return 'place'
+  if (/^(?:yes(?: please| confirm it)?|confirm|approve|go ahead|(?:haan?|han)(?: confirm kar do)?|हाँ|हां)$/.test(value)) return 'approve'
   if (/^(?:i approve the high-value total|approve high value(?: total)?|haan high value total approve hai)$/.test(value)) return 'high'
   if (requestedQuantity(value) !== undefined ||
       /(?:^|\b)(?:add|make|remove|clear|reset|start over|swap|replace|change|switch|instead|increase|decrease|mild|less spicy|budget|deliver|minutes|bana do|hata do|preview|review|checkout)(?:\b|$)/i.test(value)) return 'edit'
@@ -36,12 +38,12 @@ export function orderPortions(text: string) {
 
 export function extractConstraints(text: string): Constraints | null {
   const value = text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
-  const amount = /(?:under|at most|up to|budget(?: of| to| is)?|below|within|max(?:imum)?)\s*(₹|rs\.?\s*)?\s*(\d[\d,]{0,7})(?!\d)/gi
+  const amount = /\b(?:under|at most|up to|budget(?: of| to| is)?|below|within|max(?:imum)?)\s*(₹|rs\.?\s*)?\s*(\d[\d,]{0,7}(?:\.\d+)?)(?![\d,]|\.\d)/gi
   const matches = [...value.matchAll(amount)]
-  const max = matches.find(match => match[1] || !/^\s*(?:minutes?|mins?|hours?|km|minut|मिनट)\b/i.test(value.slice(match.index! + match[0].length)))
-  const localBudget = value.match(/(?:₹\s*)?(\d[\d,]{0,7})\s*(?:rupees?|rupay[ae]?|rs\.?)?\s*(?:ke\s+andar\b|के अंदर)/i)
+  const max = matches.find(match => match[1] || !/^\s*(?:(?:minutes?|mins?|hours?|km|minut)\b|मिनट)/i.test(value.slice(match.index! + match[0].length)))
+  const localBudget = value.match(/(?:₹\s*)?(\d[\d,]{0,7}(?:\.\d+)?)\s*(?:rupees?|rupay[ae]?|rs\.?)?\s*(?:ke\s+andar\b|के अंदर)/i)
   const budget = (max?.[2] ?? localBudget?.[1])?.replaceAll(',', '')
-  const eta = value.match(/(?:in|within|under|eta(?: to)?|delivery(?: in| time to)?)\s+(\d{1,3})\s*(?:minutes?|mins?)\b/i)
+  const eta = value.match(/\b(?:in|within|under|eta(?: to)?|delivery(?: in| time to)?)\s+(\d{1,3})\s*(?:(?:minutes?|mins?|minut)\b|मिनट)/i)
     ?? value.match(/(\d{1,3})\s*(?:minutes?|mins?|minut)\s*(?:mein|me|ke andar)\b|(\d{1,3})\s*मिनट\s*में/i)
   const diet = /\bjain\b|जैन/i.test(value) ? 'jain' : /\beggetarian\b/i.test(value) ? 'eggetarian' :
     /(?<!non[-\s])\b(?:vegetarian|veg|shakahari)\b|शाकाहारी/i.test(value) ? 'veg' : undefined

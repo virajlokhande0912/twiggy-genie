@@ -1,9 +1,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Request, Response } from 'express'
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, ToolSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { getProfile } from './auth.js'
 import { menu, search } from './catalogue.js'
@@ -40,19 +40,20 @@ const order = z.object({
   cart, simulated: z.literal(true),
 })
 const noInput = z.strictObject({})
+const catalogueDish = dish.extend({ available: z.boolean() })
 const searchOutput = z.object({
-  ...paging, matches: z.array(restaurant.extend({ dishes: z.array(dish), dishCount: z.number(), etaMinutes: z.number() })),
+  ...paging, matches: z.array(restaurant.extend({ dishes: z.array(catalogueDish), dishCount: z.number(), etaMinutes: z.number() })),
   mealPeriod: z.enum(['breakfast', 'lunch', 'snacks', 'dinner']).optional(),
 })
-const menuOutput = z.object({ ...paging, restaurant, matches: z.array(dish) })
+const menuOutput = z.object({ ...paging, restaurant, matches: z.array(catalogueDish) })
 export const toolDefinitions = {
   search_restaurants: {
     description: 'Search restaurant names, cuisines, or dish names in the delivery city. Use mealPeriod=now for suggestions based on Indian local time, or choose breakfast, lunch, snacks, or dinner. Budget and price filters are in rupees, returned prices are in paise. Spice is 0–5. ETA in minutes.',
     input: filterInput, output: searchOutput, readOnly: true,
   },
   get_menu: {
-    description: 'Get paginated, profile-compatible dishes and current availability for one restaurant.',
-    input: filterInput.extend({ restaurantId }), output: menuOutput, readOnly: true,
+    description: 'Get paginated, profile-compatible dishes and current availability for one restaurant. Set openOnly=true to omit dishes from a closed restaurant.',
+    input: filterInput.extend({ restaurantId, openOnly: z.boolean().default(false) }), output: menuOutput, readOnly: true,
   },
   add_to_cart: {
     description: 'Add quantity servings of a dish to the current single-restaurant cart. Relies on the active cart constraints.',
@@ -101,32 +102,50 @@ export const toolDefinitions = {
 } as const
 
 type Definition = { description: string; input: z.ZodType; output: z.ZodType; readOnly?: boolean; destructive?: boolean }
+type ToolHandler = (input: unknown) => Promise<CallToolResult>
+const toolMetadata = Object.entries<Definition>(toolDefinitions).map(([name, definition]) => ToolSchema.parse({
+  name, description: definition.description,
+  inputSchema: z.toJSONSchema(definition.input, { io: 'input' }),
+  outputSchema: z.toJSONSchema(z.object({
+    data: definition.output.optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
+  })),
+  annotations: { readOnlyHint: definition.readOnly ?? false, destructiveHint: definition.destructive ?? false, openWorldHint: false },
+}))
+
+function toolResult(structuredContent: Record<string, unknown>, isError = false): CallToolResult {
+  return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }], isError }
+}
+
 function register<I extends z.ZodType, O extends z.ZodType>(
-  server: McpServer, name: string, definition: Definition & { input: I; output: O },
+  handlers: Map<string, ToolHandler>, name: string, definition: Definition & { input: I; output: O },
   execute: (value: z.output<I>) => Promise<z.input<O>>,
 ) {
-  server.registerTool(name, {
-    description: definition.description, inputSchema: definition.input as z.ZodType,
-    outputSchema: z.object({
-      data: definition.output.optional(),
-      error: z.object({ code: z.string(), message: z.string() }).optional(),
-    }),
-    annotations: { readOnlyHint: definition.readOnly ?? false, destructiveHint: definition.destructive ?? false, openWorldHint: false },
-  }, async (input): Promise<CallToolResult> => {
+  handlers.set(name, async input => {
+    const parsed = definition.input.safeParse(input)
+    if (!parsed.success) {
+      return toolResult({ error: { code: 'INVALID_INPUT', message: 'Arguments do not match the tool input schema.' } }, true)
+    }
     try {
-      const data = definition.output.parse(await execute(input as z.output<I>))
-      const structuredContent = { data }
-      return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }
+      const data = definition.output.safeParse(await execute(parsed.data))
+      if (!data.success) throw new Problem('INTERNAL_ERROR', 'The service could not complete the request.', 500)
+      return toolResult({ data: data.data })
     } catch (error) {
       const failure = problem(error)
-      const structuredContent = { error: { code: failure.code, message: failure.message } }
-      return { structuredContent, isError: true, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }
+      return toolResult({ error: { code: failure.code, message: failure.message } }, true)
     }
   })
 }
 
 export async function handleMcp(req: Request, res: Response, service: Commerce, id: string) {
-  const server = new McpServer({ name: 'twiggy-genie', version: '0.1.0' })
+  if (req.method !== 'POST') {
+    res.set('Allow', 'POST').status(405).json({
+      jsonrpc: '2.0', id: null, error: { code: -32000, message: 'This stateless endpoint accepts MCP requests over POST.' },
+    })
+    return
+  }
+  const server = new Server({ name: 'twiggy-genie', version: '0.1.0' }, { capabilities: { tools: {} } })
+  const handlers = new Map<string, ToolHandler>()
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
   const profile = () => getProfile(service.db, id)
   const rules = async (filter: Constraints) => {
@@ -134,29 +153,35 @@ export async function handleMcp(req: Request, res: Response, service: Commerce, 
     return mergeConstraints(row?.constraints ?? {}, filter)
   }
   const tools = toolDefinitions
-  register(server, 'search_restaurants', tools.search_restaurants, async filter =>
+  register(handlers, 'search_restaurants', tools.search_restaurants, async filter =>
     search(service.db, await profile(), { ...filter, ...await rules(filter) }, service.now()),
   )
-  register(server, 'get_menu', tools.get_menu, async ({ restaurantId, ...filter }) =>
+  register(handlers, 'get_menu', tools.get_menu, async ({ restaurantId, ...filter }) =>
     menu(service.db, await profile(), restaurantId, { ...filter, ...await rules(filter) }, service.now()),
   )
-  register(server, 'add_to_cart', tools.add_to_cart, async input => service.edit(id, { operation: 'add', ...input }))
-  register(server, 'view_cart', tools.view_cart, async () => service.cart(id))
-  register(server, 'preview_order', tools.preview_order, async () => service.preview(id))
-  register(server, 'place_order', tools.place_order, async input =>
+  register(handlers, 'add_to_cart', tools.add_to_cart, async input => service.edit(id, { operation: 'add', ...input }))
+  register(handlers, 'view_cart', tools.view_cart, async () => service.cart(id))
+  register(handlers, 'preview_order', tools.preview_order, async () => service.preview(id))
+  register(handlers, 'place_order', tools.place_order, async input =>
     service.place(id, input.confirmationId, input.highValueAcknowledgement, input.highValueChallenge, input.beginHighValue))
-  register(server, 'track_order', tools.track_order, async ({ orderId }) => {
+  register(handlers, 'track_order', tools.track_order, async ({ orderId }) => {
     const result = orderId ? await service.order(id, orderId) : (await service.history(id))[0]
     if (!result) throw new Problem('ORDER_NOT_FOUND', 'You have no orders yet.', 404)
     return result
   })
-  register(server, 'cancel_order', tools.cancel_order, async ({ orderId }) => service.order(id, orderId, true))
-  register(server, 'edit_cart', tools.edit_cart, async ({ edit, expectedVersion }) => service.edit(id, edit, expectedVersion, true))
-  register(server, 'set_cart_constraints', tools.set_cart_constraints, async constraints =>
+  register(handlers, 'cancel_order', tools.cancel_order, async ({ orderId }) => service.order(id, orderId, true))
+  register(handlers, 'edit_cart', tools.edit_cart, async ({ edit, expectedVersion }) => service.edit(id, edit, expectedVersion, true))
+  register(handlers, 'set_cart_constraints', tools.set_cart_constraints, async constraints =>
     service.edit(id, { operation: 'constraints', constraints }),
   )
-  register(server, 'order_history', tools.order_history, async () => ({ orders: await service.history(id) }))
-  register(server, 'preference_memory', tools.preference_memory, async () => service.preferences(id))
+  register(handlers, 'order_history', tools.order_history, async () => ({ orders: await service.history(id) }))
+  register(handlers, 'preference_memory', tools.preference_memory, async () => service.preferences(id))
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: toolMetadata }))
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    const handler = handlers.get(params.name)
+    if (!handler) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool.')
+    return handler(params.arguments ?? {})
+  })
   res.once('close', () => { void server.close().catch(() => undefined) })
   await server.connect(transport)
   await transport.handleRequest(req, res, req.body)

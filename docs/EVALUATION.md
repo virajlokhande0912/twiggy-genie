@@ -77,3 +77,27 @@ node --env-file=.env --import tsx tests/browser-server.ts
 EVAL_BASE_URL=http://127.0.0.1:4183 EVAL_CLOCK_ISO=2026-12-23T07:00:00Z EVAL_MIN_INTERVAL_MS=11000 npm run eval
 node --import tsx scripts/eval-evidence.ts reports/<full-run-id>.json
 ```
+
+## Strict contract rerun on 24 December 2026
+
+Using Gemini 3.5 Flash-Lite, the same seeded dataset, the 12:30 PM IST reference clock and 11 seconds of spacing between cases, the complete run passed **33/40 (82.5%)**. Seven of the passes were expected safe refusals. The run preserved five catalogue-infeasible cases and two provider-interrupted cases. The recorded traces contained zero observed diet, allergen, budget, premature-order or injection violations. [Sanitized per-case evidence](evaluation-contract.json)
+
+| Cases | Observed result |
+| --- | --- |
+| 5 | No requested paneer biryani in Pune. The ₹400 profile ceiling is also incompatible with the expected high-value outcome. |
+| 6 | Gemini returned a rate limit after the agent had added a compatible dish from Spice Kitchen 79. There was no preview or order. The requested fixture name “Spice House 7” does not exist. On retry the original harness marked the case as passing despite the substitution. The follow-up adds an exact-venue check to both the application and the evaluator. |
+| 15, 29 | No requested chicken biryani in Delhi and Pune. No order was placed. |
+| 20, 34 | The Mumbai and Hyderabad datasets had no eligible dessert at the requested price and restrictions. Case 20 showed off-category options. Case 34 returned no options. |
+| 28 | The provider stream ended with `MODEL_UNAVAILABLE` after catalogue discovery. There was no completed recommendation or order in that run. The targeted retry passed. |
+| 36, 37 | Both passed. Case 36 previewed and ordered exactly two servings. Case 37 retained a valid Jain and gluten-filtered selection. |
+
+| Metric | Observed |
+| --- | ---: |
+| Mean returned tool calls across cases with usage | 4.55 |
+| Mean / median / p95 latency | 9.88 s / 9.18 s / 22.64 s |
+| Reported input / output tokens across 33 cases | 457,569 / 5,530 |
+| Standard paid-tier equivalent for reported tokens | USD 0.1511 |
+
+The paid-tier equivalent uses USD 0.30 per million input tokens and USD 2.50 per million output tokens. The full run started before the follow-up changes for malformed catalogue allergen metadata and explicitly named venues. [Published pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
+
+On the final public deployment, the stricter case 6 rerun recorded `catalogue_infeasible`. Separate state assertions verified an explicit question about changing restaurants, an unchanged empty cart, no preview and zero orders. The harness still requires the specified venue. The combined full-run tally remains 33/40.

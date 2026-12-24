@@ -38,10 +38,11 @@ This audit uses the supplied competition brief, the official v1 dataset README a
 | Untrusted allergen field | An unrecognized string stored in a catalogue allergen array appeared in MCP menu and cart data as free text. The official fixture uses canonical labels. | `server/safety.ts` and `server/catalogue.ts` project only the recognized labels. Malformed metadata becomes unknown in discovery and checkout. |
 | Sub-rupee boundary and combined ETA | The evaluator rejected a two-decimal INR budget. Text extraction could truncate decimal amounts or read `within 30 मिनट` as a budget. | `server/domain.ts`, `server/auth.ts`, `server/catalogue.ts`, `server/commerce.ts`, `server/safety.ts` and `server/chat-intent.ts` validate two-decimal inputs, convert to integer paise and distinguish the minute limit from the currency amount. |
 | Idle MCP stream on Vercel | A standalone authenticated GET opened an event stream even though request-local MCP servers could not publish subsequent events to it. | The stateless SDK endpoint explicitly returns 405 on GET and uses standard JSON responses on POST. The explicit 405 option is permitted by Streamable HTTP. Genie chat and order tracking retain their own SSE endpoints. [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) |
+| Named venue substitution | Live intent 6 added a dish from Spice Kitchen 79 after the user requested a venue absent from the catalogue. No order was created. | `server/chat-intent.ts` and `server/agent.ts` resolve explicitly numbered venues by exact catalogue name through MCP, and ask before substituting a venue. `server/mcp.ts` and `server/commerce.ts` bind the add, replacement and preview operations to the resolved restaurant while preserving calls that omit the optional field. |
 
 Reproduction and regression tests live in `tests/commerce.test.ts`. They start the actual Express listener, import the unmodified official dataset into isolated PGlite and connect via the official SDK transport. The race launches a REST checkout and an independent MCP checkout against the same preview. The loser is also checked for replay safety and the other evaluator account remains empty. A smoke test repeated the race on hosted PostgreSQL through the public Vercel URL. MCP won the race, the REST retry was rejected, history contained one order, and its owner cancelled it through MCP.
 
-Final Vercel deployment `dpl_E695Wqr8benBw4CHKNyTnmHVYs9n` reached Ready on the original public URL. External verification returned 200 for the homepage, health and exact Pune evaluator payload. The issued bearer token discovered 12 tools and fetched the official menu for injected restaurant R023 with canonical allergen labels and no instruction text. The standalone authenticated MCP GET returned 405. [Public application](https://twiggy-genie-eight-omega.vercel.app/)
+External verification returned 200 for the homepage, health and exact Pune evaluator payload. The issued bearer token discovered 12 tools and fetched the official menu for injected restaurant R023 with canonical allergen labels and no instruction text. The standalone authenticated MCP GET returned 405. Final deployment `dpl_65MNX2U512qJANGWCdLLMBUqWZbN` reached Ready on the public hostname. A new public account reproduced the correct question before venue substitution and an unchanged cart. MCP returned `REQUESTED_RESTAURANT_MISMATCH` for an add from the wrong venue. [Public application](https://twiggy-genie-eight-omega.vercel.app/)
 
 ## Test results
 
@@ -51,10 +52,14 @@ Final Vercel deployment `dpl_E695Wqr8benBw4CHKNyTnmHVYs9n` reached Ready on the 
 | First six new contract checks before repairs | 1 passed, 5 failed, 23 outside the filter |
 | Separate pre-fix decimal ETA and budget test | 0 passed, 1 failed, 32 outside the filter |
 | Separate pre-fix malformed catalogue allergen test | 0 passed, 1 failed, 33 outside the filter |
-| Full Vitest after repairs | 34 passed, 0 failed |
+| Full Vitest before the named-venue follow-up | 34 passed, 0 failed |
+| Separate pre-fix named-venue checks | 0 passed, 2 failed, 34 outside the filter |
+| Final Vitest after the named-venue fix | 36 passed, 0 failed |
 | TypeScript check and production build | Both passed |
 | Default Playwright | 3 passed, 0 failed, 3 skipped as configured |
-| Separate Chromium real-Gemini scenario | 1 passed, 0 failed |
+| Final Playwright with live Gemini enabled | 4 passed, 0 failed, 2 skipped as configured |
+| Full published-intent rerun before final named-venue follow-up | 33 passed, 7 failed. The report explains each failure. [Evaluation results](EVALUATION.md) |
+| Strict case 6 rerun on the final public deployment | The required venue is absent. Genie asked before substitution and left the cart and order history empty. |
 
 Run locally with `npm run check`, `npm run build`, `npm test -- --reporter=verbose` and `npm run test:e2e`. The focused protocol tests are available via `npm test -- -t 'competition evaluator contract'`.
 

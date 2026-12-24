@@ -352,7 +352,7 @@ function App() {
         if (name === 'order') setOrders(current => [value as Order, ...current.filter(item => item.id !== (value as Order).id)])
         if (name === 'catalogue') {
           const result = value as { name: string; data: Page<Match> }
-          if (result.name === 'search_restaurants') setSuggestions(result.data.matches.slice(0, 3))
+          if (result.name === 'search_restaurants' && result.data.matches.length) setSuggestions(result.data.matches.slice(0, 3))
         }
         if (name === 'tool') {
           const tool = value as Trace

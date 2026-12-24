@@ -5,7 +5,7 @@ import type { Database } from './db.js'
 import { Problem, uuid } from './domain.js'
 import { highValueAcknowledgement, type Preview } from './commerce.js'
 import { connectMcp, toolDefinitions } from './mcp.js'
-import { approvalIntent, clearCartIntent, extractConstraints, requestedQuantity } from './chat-intent.js'
+import { approvalIntent, clearCartIntent, extractConstraints, orderPortions, requestedQuantity } from './chat-intent.js'
 
 type State = 'discovery' | 'cart_editing' | 'preview' | 'awaiting_confirmation' | 'high_value_confirmation' | 'placement' | 'tracking' | 'awaiting_cancellation'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -185,10 +185,16 @@ export class Agent {
     const client = await connectMcp(this.endpoint, token, timeout)
     let calls = 0
     let answer = ''
+    const portions = orderPortions(text)
+    let portionDishAdded = false
     const run = async (name: keyof typeof toolDefinitions, arguments_: Record<string, unknown>) => {
       if (++calls > 12) return { error: { code: 'TOOL_LIMIT', message: 'Tool limit reached for this turn.' } }
       if (name === 'search_restaurants' && /\b(?:this time of day|right now suggestions|meal for now)\b/i.test(text)) {
         arguments_ = { ...arguments_, mealPeriod: 'now' }
+      }
+      if (name === 'add_to_cart' && portions !== undefined) {
+        if (portionDishAdded) return { error: { code: 'PORTIONS_ALREADY_ADDED', message: 'The requested servings are already in the cart.' } }
+        arguments_ = { ...arguments_, quantity: portions }
       }
       if (name === 'edit_cart' && (arguments_.edit as { operation?: string } | undefined)?.operation === 'replace' &&
           /\b(?:less spicy|milder)\b/i.test(text)) {
@@ -209,6 +215,7 @@ export class Agent {
           summary: summarize(name, output),
         })
         if (!result.isError && output?.data) {
+          if (name === 'add_to_cart' && portions !== undefined) portionDishAdded = true
           if (name === 'search_restaurants' || name === 'get_menu') emit('catalogue', { name, data: output.data })
           if (name === 'add_to_cart' || name === 'edit_cart' || name === 'set_cart_constraints') {
             session.pending = null
@@ -240,6 +247,12 @@ export class Agent {
         const changed = await run('edit_cart', { edit: { operation: 'constraints', constraints: explicit, revise: true } })
         const error = changed.error as { message?: string } | undefined
         if (error) { answer = error.message ?? 'The requested constraints could not be applied.'; emit('text', answer); return }
+        if (/^(?:please\s+)?(?:change|set|update|raise|lower)\s+(?:(?:my|the|order)\s+)?(?:budget|eta|delivery time|spice)\b/i.test(text) &&
+            !/\b(?:and then|add|replace|remove|order this)\b/i.test(text)) {
+          answer = 'I updated those preferences. Ask for a fresh preview when the cart is ready.'
+          emit('text', answer)
+          return
+        }
       }
       const quantity = requestedQuantity(text)
       const removeMatch = text.trim().match(/^remove (?:the )?(first|second|third|fourth|fifth|\d{1,2}(?:st|nd|rd|th)?) (?:item|dish)[.!]?$/i)
@@ -266,6 +279,7 @@ export class Agent {
       }
       if (!this.modelId || !this.key) throw new Problem('MODEL_UNAVAILABLE', 'Genie is offline. You can browse and order directly from the catalogue.', 503)
       const tools: ToolSet = {}
+      let queue = Promise.resolve()
       const browseOnly = /^(?:please\s+)?(?:find|show|suggest|recommend|browse|list|what)\b/i.test(text.trim()) &&
         !/\b(?:order|add|remove|replace|swap|buy|checkout)\b/i.test(text)
       const discovered = await client.listTools({}, { timeout: 8000, signal: timeout })
@@ -284,7 +298,9 @@ export class Agent {
               const edit = input.edit as Record<string, unknown> | undefined
               if (edit?.revise || edit?.resetPreferences) return { error: { code: 'EXPLICIT_REVISION_REQUIRED', message: 'Only a current user request can revise preferences.' } }
             }
-            return run(key, input)
+            const scheduled = queue.then(() => run(key, input))
+            queue = scheduled.then(() => undefined, () => undefined)
+            return scheduled
           },
         })
       }

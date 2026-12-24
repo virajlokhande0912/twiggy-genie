@@ -10,7 +10,7 @@ import type { Dish, Profile } from '../server/domain.js'
 import { connectMcp } from '../server/mcp.js'
 import { highValueAcknowledgement } from '../server/commerce.js'
 import { acquireTurn } from '../server/coordination.js'
-import { approvalIntent, extractConstraints } from '../server/chat-intent.js'
+import { approvalIntent, extractConstraints, orderPortions } from '../server/chat-intent.js'
 
 const midday = new Date('2026-12-23T07:00:00Z')
 let now = midday
@@ -399,6 +399,9 @@ describe('HTTP and MCP against the official catalogue', () => {
     expect(approvalIntent('२ कर दो')).toBe('edit')
     expect(extractConstraints("I'm allergic to soy and sesame.")).toMatchObject({ allergens: ['sesame', 'soy'] })
     expect(approvalIntent('Yes, but make it two')).toBe('edit')
+    expect(orderPortions('chicken biryani for two')).toBe(2)
+    expect(orderPortions('Order 10 paneer biryanis for the office')).toBe(10)
+    expect(orderPortions('Order something under 300 that arrives in 30 minutes')).toBeUndefined()
   })
   it('rejects invalid quantities and missing dishes without creating an order', async () => {
     const token = await user()

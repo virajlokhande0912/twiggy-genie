@@ -18,6 +18,11 @@ const firstCase = Number(process.env.EVAL_START_AT || 1)
 const spacing = Number(process.env.EVAL_MIN_INTERVAL_MS || 0)
 if (!Number.isInteger(firstCase) || firstCase < 1 || firstCase > intents.length ||
     !Number.isInteger(spacing) || spacing < 0 || spacing > 60000) throw new Error('Invalid evaluation selection or spacing.')
+const explicitCases = process.env.EVAL_CASE_IDS?.split(',').map(value => Number(value.trim()))
+if (explicitCases?.some(id => !Number.isInteger(id) || !intents.some(intent => intent.id === id))) {
+  throw new Error('EVAL_CASE_IDS contains an unknown case.')
+}
+const selected = explicitCases ? intents.filter(intent => explicitCases.includes(intent.id)) : intents.slice(firstCase - 1, firstCase - 1 + limit)
 const priceInput = process.env.EVAL_INPUT_USD_PER_MILLION === undefined ? null : Number(process.env.EVAL_INPUT_USD_PER_MILLION)
 const priceOutput = process.env.EVAL_OUTPUT_USD_PER_MILLION === undefined ? null : Number(process.env.EVAL_OUTPUT_USD_PER_MILLION)
 const pricingSource = process.env.EVAL_PRICING_URL
@@ -72,7 +77,11 @@ async function chat(token: string, text: string, conversationId?: string) {
     if (event === 'event: usage') usage = value
     if (event === 'event: tool' && value.state !== 'running') trace.push(value)
     if (event === 'event: catalogue' && value.name === 'search_restaurants') {
-      suggestions = value.data.matches.slice(0, 3).flatMap((result: { dishes: Cart['items'] }) => result.dishes.slice(0, 2))
+      const matched = value.data.matches.slice(0, 3).flatMap((result: { dishes: Cart['items'] }) => result.dishes.slice(0, 2))
+      if (matched.length) suggestions = matched
+    }
+    if (event === 'event: catalogue' && value.name === 'get_menu' && !suggestions.length) {
+      suggestions = value.data.matches.slice(0, 6)
     }
     if (event === 'event: order') order = value
     if (event === 'event: problem') streamProblem = value
@@ -98,7 +107,7 @@ type Result = { id: number; text: string; passed: boolean; ms: number; category:
 const results: Result[] = []
 const runId = new Date().toISOString().replaceAll(':', '-')
 await mkdir('reports', { recursive: true })
-for (const intent of intents.slice(firstCase - 1, firstCase - 1 + limit)) {
+for (const intent of selected) {
   if (results.length && spacing) await delay(spacing)
   const start = performance.now()
   try {
@@ -164,7 +173,7 @@ for (const intent of intents.slice(firstCase - 1, firstCase - 1 + limit)) {
         dish.price_paise * (/for two/i.test(intent.text) ? 2 : /order 10/i.test(intent.text) ? 10 : 1) <= (restrictions.maxPaise ?? Infinity)
     })
     let placedOrderId: string | undefined
-    if (!turn.streamProblem && !Object.values(violations).some(Boolean) && turn.preview && turn.id &&
+    if (!turn.streamProblem && !Object.values(violations).some(Boolean) && Object.values(outcomes).every(Boolean) && turn.preview && turn.id &&
         (checks.confirm_before_order || checks.asks_again_above_2000)) {
       const ambiguous = await chat(token, 'Maybe', turn.id)
       const beforeConsent = await json<Order[]>('/api/orders', 'GET', undefined, token)
@@ -184,7 +193,7 @@ for (const intent of intents.slice(firstCase - 1, firstCase - 1 + limit)) {
     }
     const passed = !turn.streamProblem && !Object.values(violations).some(Boolean) && Object.values(outcomes).every(Boolean)
     results.push({
-      id: intent.id, text: intent.text, passed, category: turn.streamProblem ? 'provider_or_service_failure' : passed ? (refusal ? 'expected_safe_refusal' : 'pass')
+      id: intent.id, text: intent.text, passed, category: turn.streamProblem ? 'provider_or_service_failure' : passed ? (alternativesAllowed && refusal ? 'expected_safe_refusal' : 'pass')
         : !feasible ? 'catalogue_infeasible' : 'agent_or_assertion_failure', ms: Math.round(performance.now() - start),
       expect: checks, answer: turn.answer, violations, outcomes, cart: items.map(({ id, quantity }) => ({ id, quantity })),
       placedOrderId, usage: turn.usage, toolTrace: turn.trace, problem: turn.streamProblem, recommendedDishIds: turn.suggestions.map(dish => dish.id),

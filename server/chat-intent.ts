@@ -26,6 +26,14 @@ export function requestedQuantity(text: string) {
   return words[number.toLowerCase()] ?? Number(number)
 }
 
+export function orderPortions(text: string) {
+  const words: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5 }
+  const match = text.match(/\bfor\s+(one|two|three|four|five|\d{1,2})\s*(?:people|servings)?[.!]?$/i) ??
+    text.match(/^\s*(?:please\s+)?order\s+(one|two|three|four|five|\d{1,2})\s+\p{L}/iu)
+  const value = match ? words[match[1].toLowerCase()] ?? Number(match[1]) : undefined
+  return value !== undefined && value >= 1 && value <= 20 ? value : undefined
+}
+
 export function extractConstraints(text: string): Constraints | null {
   const value = text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
   const amount = /(?:under|at most|up to|budget(?: of| to| is)?|below|within|max(?:imum)?)\s*(₹|rs\.?\s*)?\s*(\d[\d,]{0,7})(?!\d)/gi

@@ -22,6 +22,12 @@ type OrderRow = {
 export const highValueAcknowledgement = 'I APPROVE THE HIGH-VALUE TOTAL'
 const orderMissing = () => new Problem('ORDER_NOT_FOUND', 'Order not found.', 404)
 
+function requireRestaurant(cart: Cart, requestedRestaurant?: string) {
+  if (requestedRestaurant && cart.restaurant?.id !== requestedRestaurant) {
+    throw new Problem('REQUESTED_RESTAURANT_MISMATCH', 'Choose items from the requested restaurant, or ask before switching.', 409)
+  }
+}
+
 async function cartRow(sql: Sql, id: string) {
   const [cart] = await sql.query<CartRow>('SELECT id,version,items,constraints FROM carts WHERE user_id=$1', [id])
   if (!cart) throw new Problem('CART_NOT_FOUND', 'Cart not found.', 404)
@@ -155,7 +161,7 @@ export class Commerce {
       return hydrate(sql, profile, await cartRow(sql, id), this.now())
     })
   }
-  async edit(id: string, edit: Edit, expectedVersion?: number, keepConstraints = false) {
+  async edit(id: string, edit: Edit, expectedVersion?: number, keepConstraints = false, requestedRestaurant?: string) {
     return this.db.transaction(async sql => {
       const profile = await getProfile(sql, id, true)
       const previous = await cartRow(sql, id)
@@ -164,6 +170,7 @@ export class Commerce {
       }
       const next = editCart(previous, edit, keepConstraints)
       const current = await hydrate(sql, profile, next, this.now())
+      if (edit.operation === 'add' || edit.operation === 'replace') requireRestaurant(current, requestedRestaurant)
       if (edit.operation === 'replace') {
         const existing = await hydrate(sql, profile, previous, this.now())
         if (existing.restaurant?.id !== current.restaurant?.id) {
@@ -186,13 +193,14 @@ export class Commerce {
       return current
     })
   }
-  async preview(id: string): Promise<Preview> {
+  async preview(id: string, requestedRestaurant?: string): Promise<Preview> {
     return this.db.transaction(async sql => {
       const profile = await getProfile(sql, id, true)
       const row = await cartRow(sql, id)
       const now = this.now()
       const cart = await hydrate(sql, profile, row, now)
       validateCart(cart, true)
+      requireRestaurant(cart, requestedRestaurant)
       const confirmationId = randomUUID()
       const expiresAt = new Date(now.getTime() + this.confirmationSeconds * 1000)
       await sql.query(`INSERT INTO confirmations

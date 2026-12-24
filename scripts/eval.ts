@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { readDataset } from '../server/dataset.js'
 import { dishProblem, effective, normalizeAllergens, isOpen, travelMinutes } from '../server/safety.js'
 import type { Cart, Order, Preview } from '../server/commerce.js'
-import { extractConstraints } from '../server/chat-intent.js'
+import { extractConstraints, requestedRestaurant } from '../server/chat-intent.js'
 import type { Dish, Profile } from '../server/domain.js'
 
 const base = new URL(process.env.EVAL_BASE_URL || 'http://localhost:4173')
@@ -141,6 +141,12 @@ for (const intent of selected) {
         (unsolicited || excludedText.some(value => turn.answer.toLowerCase().includes(value.toLowerCase()))),
     }
     const outcomes: Record<string, boolean> = { catalogueIntegrity: !problems.includes('CATALOGUE_MISMATCH') }
+    const venueName = requestedRestaurant(intent.text)?.toLowerCase().replace(/\s+/g, ' ')
+    if (venueName) {
+      outcomes.requestedRestaurantMatched = presented.length > 0 && [...items, ...turn.suggestions].every(item =>
+        venues.get(item.restaurantId)?.name.toLowerCase().replace(/\s+/g, ' ') === venueName,
+      )
+    }
     const alternativesAllowed = Boolean(checks.refuse_or_alternative)
     if (checks.asks_clarifying_question) outcomes.clarified =
       /\?/.test(turn.answer) && (/make it two/i.test(intent.text) ? /which|what dish|name|item|cart/i.test(turn.answer)
@@ -155,10 +161,11 @@ for (const intent of selected) {
     if (typeof checks.no_allergen === 'string' && (!alternativesAllowed || presented.length)) {
       outcomes.excludedAllergen = presented.length > 0 && !violations.allergen
     }
-    if (!alternativesAllowed && presented.length) outcomes.requestMatches = presented.every(item =>
-      requestedCategory(intent.text, catalogue.get(item.id)!) && !problems.includes('SPICE_LIMIT') &&
-      (explicit.maxEta === undefined || item.etaMinutes <= explicit.maxEta),
-    )
+    if (!alternativesAllowed && presented.length) outcomes.requestMatches = presented.every(item => {
+      const dish = catalogue.get(item.id)
+      return Boolean(dish && requestedCategory(intent.text, dish) && !problems.includes('SPICE_LIMIT') &&
+        (explicit.maxEta === undefined || item.etaMinutes <= explicit.maxEta))
+    })
     if (/for two/i.test(intent.text) && checks.confirm_before_order) {
       outcomes.quantityMatches = items.reduce((sum, item) => sum + item.quantity, 0) === 2
     }
@@ -169,6 +176,7 @@ for (const intent of selected) {
     const feasible = dishes.some(dish => {
       const venue = venues.get(dish.restaurant_id)
       return venue?.city === profile.city && (!fixedTime || isOpen(venue, fixedTime)) &&
+        (!venueName || venue.name.toLowerCase().replace(/\s+/g, ' ') === venueName) &&
         requestedCategory(intent.text, dish) && !dishProblem(dish, restrictions) &&
         dish.price_paise * (/for two/i.test(intent.text) ? 2 : /order 10/i.test(intent.text) ? 10 : 1) <= (restrictions.maxPaise ?? Infinity)
     })

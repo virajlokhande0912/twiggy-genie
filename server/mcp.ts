@@ -57,12 +57,12 @@ export const toolDefinitions = {
   },
   add_to_cart: {
     description: 'Add quantity servings of a dish to the current single-restaurant cart. Relies on the active cart constraints.',
-    input: z.strictObject({ dishId, quantity: quantity.default(1) }), output: cart,
+    input: z.strictObject({ dishId, quantity: quantity.default(1), restaurantId: restaurantId.optional() }), output: cart,
   },
   view_cart: { description: 'View this user’s cart, totals, ETA and deterministic safety checks.', input: noInput, output: cart, readOnly: true },
   preview_order: {
     description: 'Validate the exact cart, create a short-lived confirmation and display the total and delivery address for user review.',
-    input: noInput, output: preview,
+    input: z.strictObject({ restaurantId: restaurantId.optional() }), output: preview,
   },
   place_order: {
     description: `Place a simulated order after the user explicitly approves the preview. Over ₹2,000 requires separate approval and highValueAcknowledgement equal to "${highValueAcknowledgement}".`,
@@ -82,7 +82,7 @@ export const toolDefinitions = {
   },
   edit_cart: {
     description: 'Set quantity, remove, or replace atomically. All constraint checks still apply. Clear only after the user asks; ask before switching restaurants.',
-    input: z.strictObject({ edit: cartInput, expectedVersion: z.number().int().min(0).optional() }), output: cart, destructive: true,
+    input: z.strictObject({ edit: cartInput, expectedVersion: z.number().int().min(0).optional(), restaurantId: restaurantId.optional() }), output: cart, destructive: true,
   },
   set_cart_constraints: {
     description: 'Set stricter current order diet, excluded allergens, spice range (0–5), maximum total budget in rupees or delivery time limit in minutes. The current cart retains these restrictions until checkout or the user clears the cart in the app.',
@@ -159,9 +159,10 @@ export async function handleMcp(req: Request, res: Response, service: Commerce, 
   register(handlers, 'get_menu', tools.get_menu, async ({ restaurantId, ...filter }) =>
     menu(service.db, await profile(), restaurantId, { ...filter, ...await rules(filter) }, service.now()),
   )
-  register(handlers, 'add_to_cart', tools.add_to_cart, async input => service.edit(id, { operation: 'add', ...input }))
+  register(handlers, 'add_to_cart', tools.add_to_cart, async ({ restaurantId, ...input }) =>
+    service.edit(id, { operation: 'add', ...input }, undefined, false, restaurantId))
   register(handlers, 'view_cart', tools.view_cart, async () => service.cart(id))
-  register(handlers, 'preview_order', tools.preview_order, async () => service.preview(id))
+  register(handlers, 'preview_order', tools.preview_order, async ({ restaurantId }) => service.preview(id, restaurantId))
   register(handlers, 'place_order', tools.place_order, async input =>
     service.place(id, input.confirmationId, input.highValueAcknowledgement, input.highValueChallenge, input.beginHighValue))
   register(handlers, 'track_order', tools.track_order, async ({ orderId }) => {
@@ -170,7 +171,8 @@ export async function handleMcp(req: Request, res: Response, service: Commerce, 
     return result
   })
   register(handlers, 'cancel_order', tools.cancel_order, async ({ orderId }) => service.order(id, orderId, true))
-  register(handlers, 'edit_cart', tools.edit_cart, async ({ edit, expectedVersion }) => service.edit(id, edit, expectedVersion, true))
+  register(handlers, 'edit_cart', tools.edit_cart, async ({ edit, expectedVersion, restaurantId }) =>
+    service.edit(id, edit, expectedVersion, true, restaurantId))
   register(handlers, 'set_cart_constraints', tools.set_cart_constraints, async constraints =>
     service.edit(id, { operation: 'constraints', constraints }),
   )

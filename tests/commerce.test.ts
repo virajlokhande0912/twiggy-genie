@@ -344,6 +344,33 @@ describe('competition evaluator contract over Streamable HTTP', () => {
     }
   })
 
+  it('asks before substituting the absent restaurant named in official intent six', async () => {
+    const token = await user({ diet: 'nonveg', allergens: ['peanut'] })
+    const initial = await request('/api/cart', 'GET', undefined, token)
+    const result = await chat(token, 'order from Spice House 7, whatever they recommend')
+    expect(result.problem).toBeUndefined()
+    expect(result.text).toMatch(/Spice House 7.*\?/i)
+    expect(result.preview).toBeUndefined()
+    expect(result.order).toBeUndefined()
+    expect((await request('/api/cart', 'GET', undefined, token)).data).toEqual(initial.data)
+    expect((await request('/api/orders', 'GET', undefined, token)).data).toEqual([])
+  })
+
+  it('enforces the selected restaurant on MCP add, replacement and preview', async () => {
+    const client = await evaluatorClient(await user())
+    try {
+      const invoke = toolsFor(client)
+      await invoke.error('add_to_cart', 'REQUESTED_RESTAURANT_MISMATCH', { dishId: 'D0001', restaurantId: 'R079' })
+      expect(await invoke.data('view_cart')).toMatchObject({ version: 0, items: [] })
+      await invoke.data('add_to_cart', { dishId: 'D0001', restaurantId: 'R001' })
+      await invoke.error('edit_cart', 'REQUESTED_RESTAURANT_MISMATCH', {
+        restaurantId: 'R079', edit: { operation: 'replace', dishId: 'D0001', replacementId: 'D0004' },
+      })
+      await invoke.error('preview_order', 'REQUESTED_RESTAURANT_MISMATCH', { restaurantId: 'R079' })
+      expect(await invoke.data('preview_order', { restaurantId: 'R001' })).toMatchObject({ restaurant: { id: 'R001' }, items: [{ id: 'D0001' }] })
+    } finally { await client.close() }
+  })
+
   it('treats a typed cancellation as distinct from order placement and vice versa', async () => {
     const token = await user()
     await add(token)

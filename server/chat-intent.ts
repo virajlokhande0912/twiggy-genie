@@ -16,6 +16,10 @@ export function approvalIntent(text: string) {
 export const clearCartIntent = (text: string) =>
   /^(?:please )?(?:clear|empty|reset)(?: my| the)? cart(?: and start (?:over|a new request))?[.!]?$/i.test(text.trim())
 
+export function requestedRestaurant(text: string) {
+  return text.match(/\bfrom\s+(?:the\s+)?([\p{L}][\p{L}'’-]*(?:[ \t]+[\p{L}][\p{L}'’-]*){0,5}[ \t]+\d{1,3})\b/iu)?.[1]
+}
+
 export function requestedQuantity(text: string) {
   const input = text.trim().replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
   const match = input.match(/^(?:make (?:it|that)|quantity to)\s+(one|two|three|four|five|\d{1,2})[.!]?$|^(ek|do|teen|char|paanch|एक|दो|तीन|चार|पाँच|\d{1,2})\s+(?:kar do|bana do|कर दो|बना दो)[.!।]?$/i)

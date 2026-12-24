@@ -5,7 +5,7 @@ import type { Database } from './db.js'
 import { Problem, uuid } from './domain.js'
 import { highValueAcknowledgement, type Preview } from './commerce.js'
 import { connectMcp, toolDefinitions } from './mcp.js'
-import { approvalIntent, clearCartIntent, extractConstraints, orderPortions, requestedQuantity } from './chat-intent.js'
+import { approvalIntent, clearCartIntent, extractConstraints, orderPortions, requestedQuantity, requestedRestaurant } from './chat-intent.js'
 
 type State = 'discovery' | 'cart_editing' | 'preview' | 'awaiting_confirmation' | 'high_value_confirmation' | 'placement' | 'tracking' | 'awaiting_cancellation'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -198,6 +198,7 @@ export class Agent {
     const client = await connectMcp(this.endpoint, token, timeout)
     let calls = 0
     let answer = ''
+    let restaurantScope: string | undefined
     const portions = orderPortions(text)
     let portionDishAdded = false
     const run = async (name: keyof typeof toolDefinitions, arguments_: Record<string, unknown>) => {
@@ -216,6 +217,9 @@ export class Agent {
       if (name === 'edit_cart' && (arguments_.edit as { operation?: string } | undefined)?.operation === 'clear' &&
           !clearCartIntent(text)) {
         return { error: { code: 'CLEAR_APPROVAL_REQUIRED', message: 'Ask the user to explicitly clear the existing cart.' } }
+      }
+      if (restaurantScope && (name === 'add_to_cart' || name === 'edit_cart' || name === 'preview_order')) {
+        arguments_ = { ...arguments_, restaurantId: restaurantScope }
       }
       const callId = randomUUID()
       const start = performance.now()
@@ -289,6 +293,19 @@ export class Agent {
         answer ||= 'I could not read your cart. Please try again.'
         emit('text', answer)
         return
+      }
+      const requested = requestedRestaurant(text)
+      if (requested) {
+        const result = await run('search_restaurants', { query: requested, limit: 20 })
+        const matches = (result.data as { matches?: { id: string; name: string }[] } | undefined)?.matches
+        const normalized = (label: string) => label.toLowerCase().replace(/\s+/g, ' ')
+        restaurantScope = matches?.find(venue => normalized(venue.name) === normalized(requested))?.id
+        if (!restaurantScope) {
+          const error = result.error as { message?: string } | undefined
+          answer = error?.message ?? `I couldn't find eligible dishes from ${requested}. Would you like options from a different restaurant?`
+          emit('text', answer)
+          return
+        }
       }
       if (!this.modelId || !this.key) throw new Problem('MODEL_UNAVAILABLE', 'Genie is offline. You can browse and order directly from the catalogue.', 503)
       const tools: ToolSet = {}

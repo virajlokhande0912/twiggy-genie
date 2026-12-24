@@ -58,6 +58,10 @@ npx @modelcontextprotocol/inspector --cli http://localhost:4173/mcp \
 
 Use `search_restaurants` and `get_menu` to discover dishes, `add_to_cart` and `edit_cart` to prepare the cart, and `preview_order` to show the exact order including its address and total. After human approval, call `place_order` with the preview's `confirmationId`. For totals above ₹2,000, first call it with `beginHighValue: true`. Show the total again and obtain a distinct human approval. Then call it with the same `confirmationId`, the returned `highValueChallenge`, and `highValueAcknowledgement: "I APPROVE THE HIGH-VALUE TOTAL"`. REST `POST /api/orders` accepts the same fields. External MCP clients must obtain real human consent for checkout and destructive actions. A tool call establishes the approval stage and matching checkout details. Human consent remains the external client's responsibility.
 
+The MCP endpoint accepts authenticated POST requests and returns JSON over Streamable HTTP. MCP clients can initialize without a server-side session. Standalone MCP GET returns 405. Chat and order tracking use separate SSE endpoints. Tool errors contain `structuredContent.error.code` and matching JSON text. `get_menu` shows closed menus for browsing unless `openOnly: true` is set. Its items carry an availability flag.
+
+[Competition contract audit](docs/COMPETITION-CONTRACT.md)
+
 In Genie, use the existing preview button or select **Reply in chat** after reviewing it. “Yes, place my order” approves only the current preview. For a high-value order, use the second button or type “I approve the high-value total.” A decline or revised cart invalidates the previous preview. Say “Track my latest order” or give its ID. Genie asks before cancelling a specific order.
 
 ## Verification

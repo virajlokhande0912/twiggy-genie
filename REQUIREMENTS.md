@@ -27,4 +27,4 @@
 - [ ] Voice end-to-end on a physical microphone and speaker. Browser draft/fallback tests pass
 - [ ] Optional group ordering
 
-The post-deployment findings and evidence are classified individually in [the competition audit](docs/AUDIT.md).
+The original post-deployment findings are in the [competition audit](docs/AUDIT.md). The latest protocol, safety and mandatory-requirement checks are in the [evaluator contract audit](docs/COMPETITION-CONTRACT.md).

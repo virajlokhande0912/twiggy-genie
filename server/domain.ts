@@ -38,6 +38,7 @@ export const cartInput = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('set'), dishId, quantity }),
   z.strictObject({ operation: z.literal('remove'), dishId }),
   z.strictObject({ operation: z.literal('replace'), dishId, replacementId: dishId, quantity: quantity.optional(), lessSpicy: z.boolean().optional() }),
+  z.strictObject({ operation: z.literal('set_items'), items: z.array(z.strictObject({ dishId, quantity })).min(1).max(20) }),
   z.strictObject({ operation: z.literal('clear'), resetPreferences: z.boolean().optional() }),
   z.strictObject({ operation: z.literal('constraints'), constraints: constraintsInput, revise: z.boolean().optional() }),
 ])

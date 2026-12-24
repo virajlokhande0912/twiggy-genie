@@ -108,6 +108,9 @@ function editCart(previous: CartRow, edit: Edit, keepConstraints: boolean): Cart
     if ((constraints.minSpice ?? 0) > (constraints.maxSpice ?? 5)) {
       throw new Problem('CONSTRAINT_CONFLICT', 'The spice limits conflict. Specify a new spice preference.', 409)
     }
+  } else if (edit.operation === 'set_items') {
+    items.clear()
+    for (const line of edit.items) items.set(line.dishId, (items.get(line.dishId) ?? 0) + line.quantity)
   } else if (edit.operation === 'add') {
     items.set(edit.dishId, (items.get(edit.dishId) ?? 0) + edit.quantity)
   } else {
@@ -170,17 +173,19 @@ export class Commerce {
       }
       const next = editCart(previous, edit, keepConstraints)
       const current = await hydrate(sql, profile, next, this.now())
-      if (edit.operation === 'add' || edit.operation === 'replace') requireRestaurant(current, requestedRestaurant)
-      if (edit.operation === 'replace') {
+      if (edit.operation === 'add' || edit.operation === 'replace' || edit.operation === 'set_items') requireRestaurant(current, requestedRestaurant)
+      if (edit.operation === 'replace' || (edit.operation === 'set_items' && previous.items.length)) {
         const existing = await hydrate(sql, profile, previous, this.now())
         if (existing.restaurant?.id !== current.restaurant?.id) {
           throw new Problem('RESTAURANT_CONFLICT', 'Clear the cart explicitly before switching restaurants.', 409)
         }
-      const from = existing.items.find(item => item.id === edit.dishId)
-      const to = current.items.find(item => item.id === edit.replacementId)
-      if (edit.lessSpicy && from && to && to.spice >= from.spice) {
-        throw new Problem('SPICE_LIMIT', 'Choose a replacement with a lower spice level.', 409)
-      }
+        if (edit.operation === 'replace' && edit.lessSpicy) {
+          const from = existing.items.find(item => item.id === edit.dishId)
+          const to = current.items.find(item => item.id === edit.replacementId)
+          if (from && to && to.spice >= from.spice) {
+            throw new Problem('SPICE_LIMIT', 'Choose a replacement with a lower spice level.', 409)
+          }
+        }
       }
       if (edit.operation === 'constraints' && edit.revise && edit.constraints.budget !== undefined &&
           profile.budget_paise !== null && toPaise(edit.constraints.budget) > profile.budget_paise) {
@@ -211,6 +216,11 @@ export class Commerce {
       ])
       return { ...cart, address: profile.address, expiresAt: expiresAt.toISOString(), confirmationId, highValue: cart.totalPaise > highValuePaise }
     })
+  }
+  async discardPreview(id: string, confirmationId: string) {
+    await this.db.query('UPDATE confirmations SET expires_at=LEAST(expires_at,$3) WHERE user_id=$1 AND id=$2 AND consumed_at IS NULL',
+      [id, confirmationId, this.now()])
+    return { discarded: true as const }
   }
   async place(id: string, confirmationId: string, acknowledgement?: string, challenge?: string, beginHighValue = false) {
     return this.db.transaction(async sql => {

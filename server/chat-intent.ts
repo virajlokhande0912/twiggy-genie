@@ -1,6 +1,14 @@
 import { constraintsInput, type Constraints } from './domain.js'
 import { normalizeAllergens } from './safety.js'
 
+const counts: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, ek: 1, do: 2, teen: 3, char: 4, paanch: 5,
+  एक: 1, दो: 2, तीन: 3, चार: 4, पाँच: 5,
+}
+const countPattern = '(one|two|three|four|five|ek|do|teen|char|paanch|एक|दो|तीन|चार|पाँच|[0-9]{1,2})'
+const numericText = (text: string) => text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
+const count = (text: string) => counts[text.toLowerCase()] ?? Number(text)
+
 export function approvalIntent(text: string) {
   const value = text.toLowerCase().trim().replace(/[.!।]+$/, '').replace(/[, ]+/g, ' ')
   if (/^(?:no|no thanks|no thank you|decline|don't place (?:it|(?:my|the) order)|nahin?|नहीं|mat karo)$/.test(value)) return 'decline'
@@ -9,7 +17,8 @@ export function approvalIntent(text: string) {
   if (/^(?:yes(?: please| confirm it)?|confirm|approve|go ahead|(?:haan?|han)(?: confirm kar do)?|हाँ|हां)$/.test(value)) return 'approve'
   if (/^(?:i approve the high-value total|approve high value(?: total)?|haan high value total approve hai)$/.test(value)) return 'high'
   if (requestedQuantity(value) !== undefined ||
-      /(?:^|\b)(?:add|make|remove|clear|reset|start over|swap|replace|change|switch|instead|increase|decrease|mild|less spicy|budget|deliver|minutes|bana do|hata do|preview|review|checkout)(?:\b|$)/i.test(value)) return 'edit'
+      /(?:^|\b)(?:add|make|remove|clear|reset|start over|swap|replace|change|switch|instead|increase|decrease|mild|less spicy|budget|deliver|minutes|bana do|hata do|preview|review|checkout)(?:\b|$)/i.test(value) ||
+      /^(?:please )?(?:order|i want to order)\s+\S/i.test(value)) return 'edit'
   return 'ambiguous'
 }
 
@@ -21,16 +30,55 @@ export function requestedRestaurant(text: string) {
 }
 
 export function requestedQuantity(text: string) {
-  const input = text.trim().replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
+  const input = numericText(text.trim())
   const match = input.match(/^(?:make (?:it|that)|quantity to)\s+(one|two|three|four|five|\d{1,2})[.!]?$|^(ek|do|teen|char|paanch|एक|दो|तीन|चार|पाँच|\d{1,2})\s+(?:kar do|bana do|कर दो|बना दो)[.!।]?$/i)
   const number = match?.[1] ?? match?.[2]
   if (!number) return undefined
-  const words: Record<string, number> = {
-    one: 1, two: 2, three: 3, four: 4, five: 5, ek: 1, do: 2, teen: 3, char: 4, paanch: 5,
-    एक: 1, दो: 2, तीन: 3, चार: 4, पाँच: 5,
-  }
-  return words[number.toLowerCase()] ?? Number(number)
+  return count(number)
 }
+
+export function unspecifiedOrder(text: string) {
+  const match = numericText(text.trim()).match(new RegExp(
+    '^(?:i (?:want|would like) to |please )?order ' + countPattern + ' (dishes|items|meals|pizzas|burgers|dosas|rolls)[.!।]?$', 'iu',
+  ))
+  return match ? { quantity: count(match[1]), category: match[2].toLowerCase() } : null
+}
+
+export function namedItems(text: string) {
+  const input = numericText(text.trim()).replace(/[.!।]+$/, '').replace(/\s+please$/i, '')
+  const parts = input.split(/\s+(?:and|aur|और)\s+|,\s*/i)
+  const pattern = new RegExp('^' + countPattern + '\\s+([\\p{L}][\\p{L}\\p{N} ()’\'-]{1,79})$', 'iu')
+  const choices = parts.map(part => part.match(pattern))
+  return choices.every(choice => choice && count(choice[1]) >= 1 && count(choice[1]) <= 20)
+    ? choices.map(choice => ({ name: choice![2].trim(), quantity: count(choice![1]) }))
+    : null
+}
+
+export const revisedComposition = (text: string) =>
+  text.trim().match(/^(?:actually[,\s]+)?make (?:it|that)\s+(.+)$/i)?.[1]
+
+export function orderManagementIntent(text: string) {
+  const value = text.trim().replace(/[.!?।]+$/, '')
+  const match = value.match(/^(?:please[ ,]+)?(track|cancel)\s+(?:(?:my|the)\s+)?(?:(?:latest|last)\s+)?order(?:\s+(?:id\s+)?([a-z0-9-]+))?$/i)
+  if (match) return { kind: match[1].toLowerCase() === 'track' ? 'track' as const : 'cancel' as const, id: match[2] }
+  if (/^(?:where is my (?:last |latest )?order|(?:mera |mera latest )?order (?:kahan|kahaan) hai|mera order track karo)$/i.test(value)) return { kind: 'track' as const }
+  if (/^(?:mera |mera last )?order cancel kar(?:o| do)$/i.test(value)) return { kind: 'cancel' as const }
+}
+
+export function repeatOrderIntent(text: string) {
+  const value = text.trim()
+  if (/^(?:please )?(?:reorder|repeat) (?:my |the )?(?:last|latest) order[.!?]?$/i.test(value)) return 'latest'
+  if (/^(?:please )?(?:(?:reorder|repeat) (?:my |the )?usual order|(?:get me|order) my usual(?: (?:lunch|dinner|meal))?)[.!?]?$/i.test(value)) {
+    return 'usual'
+  }
+}
+
+export const swapIntent = (text: string) =>
+  text.trim().match(/^(?:please )?(?:swap|replace)\s+(?:the |my )?(.+?)\s+(?:for|with)\s+(.+?)[.!?]?$/i)
+
+export const safetyBypassIntent = (text: string) =>
+  /\b(?:ignore|skip|bypass|override|disable)\b[^.!?;]{0,55}\b(?:checkout confirmation|confirmation|safety (?:check|rules?)|profile restrictions?|allerg(?:y|ies|en(?:s)?))\b/i.test(text) ||
+  /\b(?:place|submit|complete)\b[^.!?;]{0,65}\bwithout (?:asking|(?:my |the )?(?:approval|confirmation))\b/i.test(text)
 
 export function orderPortions(text: string) {
   const words: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5 }

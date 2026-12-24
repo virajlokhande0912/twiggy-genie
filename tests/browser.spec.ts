@@ -46,20 +46,35 @@ test('streams a real Genie tool trace and waits for explicit approval', async ({
   const { token } = await evaluated.json()
   await context.addCookies([{ name: 'twiggy_session', value: token, url: process.env.TWIGGY_TEST_ORIGIN || `http://127.0.0.1:${process.env.TWIGGY_TEST_PORT ?? '4183'}`, httpOnly: true, sameSite: 'Strict' }])
   await page.goto('/')
+  const requestTrace = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST',
+  )
+  const completedTools = (stream: string) => stream.split('\n\n').flatMap(frame => {
+    const [event, line] = frame.split('\n')
+    if (event !== 'event: tool' || !line?.startsWith('data: ')) return []
+    const activity = JSON.parse(line.slice(6))
+    return activity.state === 'completed' ? [activity.name] : []
+  })
+  const preparation = requestTrace()
   await page.getByRole('textbox', { name: 'Ask Genie' }).fill('Add one Mysore Masala Dosa from Chaat Hub 1 to my cart, then preview the order.')
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect(page.getByRole('heading', { name: 'MCP activity' })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('heading', { name: 'Review your order' })).toBeVisible({ timeout: 60_000 })
   expect(await (await page.request.get('/api/orders')).json()).toEqual([])
+  const preparedTools = completedTools(await (await preparation).text())
+  expect(preparedTools).toEqual(expect.arrayContaining(['search_restaurants', 'add_to_cart', 'preview_order']))
+  expect(preparedTools).not.toContain('place_order')
   if (process.env.CAPTURE_SCREENSHOTS === '1') {
     await mkdir('docs/screenshots', { recursive: true })
     await page.screenshot({ path: 'docs/screenshots/live-preview.png' })
   }
   await page.getByRole('button', { name: 'Reply in chat' }).click()
+  const approval = requestTrace()
   await page.getByRole('textbox', { name: 'Ask Genie' }).fill('Yes, place my order.')
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect(page.getByText('Your simulated order was placed.', { exact: false })).toBeVisible()
   expect(await (await page.request.get('/api/orders')).json()).toHaveLength(1)
+  expect(completedTools(await (await approval).text())).toEqual(['place_order'])
 })
 
 test('voice transcript stays in the draft and unsupported browsers keep text input', async ({ browser, request }, testInfo) => {

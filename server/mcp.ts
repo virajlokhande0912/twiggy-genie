@@ -61,7 +61,7 @@ export const toolDefinitions = {
   },
   view_cart: { description: 'View this user’s cart, totals, ETA and deterministic safety checks.', input: noInput, output: cart, readOnly: true },
   preview_order: {
-    description: 'Validate the exact cart, create a short-lived confirmation and display the total and delivery address for user review.',
+    description: 'Validate the exact current cart and create a short-lived total and delivery review. A successful preview never places an order. Wait for explicit consent.',
     input: z.strictObject({ restaurantId: restaurantId.optional() }), output: preview,
   },
   place_order: {
@@ -81,7 +81,7 @@ export const toolDefinitions = {
     input: z.strictObject({ orderId: uuid }), output: order, destructive: true,
   },
   edit_cart: {
-    description: 'Set quantity, remove, or replace atomically. All constraint checks still apply. Clear only after the user asks; ask before switching restaurants.',
+    description: 'Change an existing cart using exact dish IDs from view_cart or get_menu. Use set to replace a line quantity, remove to delete a line, and replace for a same-restaurant swap. Changes invalidate the previous preview. Clear or set the whole cart only when the user explicitly requests it.',
     input: z.strictObject({ edit: cartInput, expectedVersion: z.number().int().min(0).optional(), restaurantId: restaurantId.optional() }), output: cart, destructive: true,
   },
   set_cart_constraints: {
@@ -98,6 +98,10 @@ export const toolDefinitions = {
       dishes: z.array(z.object({ id: dishId, name: z.string(), count: z.number() })),
       cuisines: z.array(z.string()), restaurants: z.array(z.string()), spice: z.number().nullable(), repeat: cart.nullable(),
     }), readOnly: true,
+  },
+  discard_preview: {
+    description: 'Invalidate a previously issued preview owned by this account without placing an order or changing the cart.',
+    input: z.strictObject({ confirmationId: uuid }), output: z.object({ discarded: z.literal(true) }), destructive: true,
   },
 } as const
 
@@ -163,6 +167,7 @@ export async function handleMcp(req: Request, res: Response, service: Commerce, 
     service.edit(id, { operation: 'add', ...input }, undefined, false, restaurantId))
   register(handlers, 'view_cart', tools.view_cart, async () => service.cart(id))
   register(handlers, 'preview_order', tools.preview_order, async ({ restaurantId }) => service.preview(id, restaurantId))
+  register(handlers, 'discard_preview', tools.discard_preview, async ({ confirmationId }) => service.discardPreview(id, confirmationId))
   register(handlers, 'place_order', tools.place_order, async input =>
     service.place(id, input.confirmationId, input.highValueAcknowledgement, input.highValueChallenge, input.beginHighValue))
   register(handlers, 'track_order', tools.track_order, async ({ orderId }) => {

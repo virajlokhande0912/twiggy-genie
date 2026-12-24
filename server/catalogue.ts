@@ -43,7 +43,16 @@ const mealDishes = {
   snacks: /chaat|samosa|tikki|pav|pakora|momos?|roll|sandwich/i,
   dinner: /thali|biryani|curry|dal|roti|naan|noodles|rice|paneer/i,
 }
+function validateRanges(filter: Filter) {
+  if ((filter.minSpice ?? 0) > (filter.maxSpice ?? 5)) {
+    throw new Problem('CONSTRAINT_CONFLICT', 'The spice filter conflicts with the current order. Revise its spice preference or change the filter.', 409)
+  }
+  if ((filter.minPrice ?? 0) > (filter.maxPrice ?? Infinity)) {
+    throw new Problem('CONSTRAINT_CONFLICT', 'Choose a minimum price at or below the maximum price.', 409)
+  }
+}
 export async function search(sql: Sql, profile: Profile, filter: Filter, now: Date) {
+  validateRanges(filter)
   const mealPeriod = filter.mealPeriod === 'now' ? indianMealPeriod(now) : filter.mealPeriod
   filter = { ...filter, mealPeriod }
   const city = filter.city ?? profile.city
@@ -72,6 +81,7 @@ export async function restaurantById(sql: Sql, id: string) {
   return row
 }
 export async function menu(sql: Sql, profile: Profile, id: string, filter: Filter, now: Date) {
+  validateRanges(filter)
   const row = await restaurantById(sql, id)
   const dishes = await sql.query<Dish>('SELECT * FROM dishes WHERE restaurant_id=$1', [id])
   const mealPeriod = filter.mealPeriod === 'now' ? indianMealPeriod(now) : filter.mealPeriod

@@ -393,6 +393,12 @@ describe('HTTP and MCP against the official catalogue', () => {
     expect(revised.data.safety.minSpice).toBeUndefined()
     expect((await cartEdit(token, { operation: 'constraints', revise: true, constraints: { budget: 600 } })).data.error.code).toBe('PROFILE_BUDGET_LIMIT')
     expect((await cartEdit(token, { operation: 'constraints', constraints: { minSpice: 4 } })).data.error.code).toBe('CONSTRAINT_CONFLICT')
+    expect((await request('/api/restaurants?minSpice=4', 'GET', undefined, token)).data.error.code).toBe('CONSTRAINT_CONFLICT')
+    const client = await connectMcp(base + '/mcp', token)
+    try {
+      const conflict = await client.callTool({ name: 'get_menu', arguments: { restaurantId: 'R001', minSpice: 4 } })
+      expect(conflict.structuredContent).toMatchObject({ error: { code: 'CONSTRAINT_CONFLICT' } })
+    } finally { await client.close() }
     expect(extractConstraints('Within 30 minutes, spicy veg under ₹300, peanuts nahi')).toMatchObject({ budget: 300, maxEta: 30, diet: 'veg', allergens: ['peanut'] })
     expect(extractConstraints('₹३५० के अंदर शाकाहारी, मूंगफली नहीं, ४५ मिनट में')).toMatchObject({ budget: 350, maxEta: 45, diet: 'veg', allergens: ['peanut'] })
     expect(approvalIntent('हाँ, ऑर्डर कर दो')).toBe('approve')

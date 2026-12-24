@@ -17,7 +17,12 @@ type Emit = (event: string, value: unknown) => void
 function providerProblem(error: unknown) {
   const cause = RetryError.isInstance(error) ? error.lastError : error
   const status = APICallError.isInstance(cause) ? cause.statusCode : undefined
-  if (status === 429) return new Problem('PROVIDER_RATE_LIMIT', 'Genie has reached its provider rate limit. Try again shortly.', 503)
+  if (status === 429) {
+    const daily = APICallError.isInstance(cause) && /GenerateRequestsPerDay/i.test(cause.responseBody ?? '')
+    return new Problem('PROVIDER_RATE_LIMIT', daily
+      ? 'Genie has reached its daily Gemini quota. You can still browse, edit the cart and check out.'
+      : 'Genie has reached its provider rate limit. Try again shortly or browse the catalogue.', 503)
+  }
   if (status === 401 || status === 403 || status === 404) {
     return new Problem('PROVIDER_CONFIGURATION', 'The configured Gemini model cannot generate for this account.', 503)
   }

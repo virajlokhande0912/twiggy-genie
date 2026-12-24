@@ -62,6 +62,8 @@ The MCP endpoint accepts authenticated POST requests and returns JSON over Strea
 
 [Competition contract audit](docs/COMPETITION-CONTRACT.md)
 
+[Genie conversation quality audit](docs/GENIE-QUALITY.md)
+
 In Genie, use the existing preview button or select **Reply in chat** after reviewing it. “Yes, place my order” approves only the current preview. For a high-value order, use the second button or type “I approve the high-value total.” A decline or revised cart invalidates the previous preview. Say “Track my latest order” or give its ID. Genie asks before cancelling a specific order.
 
 ## Verification

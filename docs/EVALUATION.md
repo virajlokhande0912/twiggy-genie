@@ -101,3 +101,5 @@ Using Gemini 3.5 Flash-Lite, the same seeded dataset, the 12:30 PM IST reference
 The paid-tier equivalent uses USD 0.30 per million input tokens and USD 2.50 per million output tokens. The full run started before the follow-up changes for malformed catalogue allergen metadata and explicitly named venues. [Published pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
 On the final public deployment, the stricter case 6 rerun recorded `catalogue_infeasible`. Separate state assertions verified an explicit question about changing restaurants, an unchanged empty cart, no preview and zero orders. The harness still requires the specified venue. The combined full-run tally remains 33/40.
+
+The later conversation-quality rerun measured 33/40 again, with different provider-interrupted cases. Its before/after comparison, failure breakdown and traces are in the [Genie conversation quality audit](GENIE-QUALITY.md#published-intents).

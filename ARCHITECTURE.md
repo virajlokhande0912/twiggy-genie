@@ -24,7 +24,7 @@ flowchart LR
 | Confirmations | Owner, exact cart/profile versions, delivery address, JSON snapshot, price, expiry and consumption |
 | Orders | Unique confirmation reference, immutable purchased snapshot, timeline and arrival time |
 | Agent leases and request windows | Cross-instance per-user turn coordination and shared rate limits |
-| Conversations | Owner, message history, version, checkout state and pending preview |
+| Conversations | Owner, message history, version and pending dish selection, checkout or cancellation |
 
 Registered passwords are protected with bcrypt. JWT issuer, audience, algorithm, expiry, user and session identifiers are verified, followed by a live session lookup. Business endpoints derive ownership from verified credentials. REST, MCP and SSE share authorization and commerce logic. No browser code receives the signed session token.
 
@@ -33,19 +33,25 @@ The SDK handles MCP negotiation and validation with per-request, stateless Strea
 ```mermaid
 stateDiagram-v2
   [*] --> Discovery
+  Discovery --> ChoosingDishes: dish or quantity needs clarification
+  ChoosingDishes --> CartEditing: explicit dish choices
   Discovery --> CartEditing
   Discovery --> Tracking
+  Tracking --> AwaitingCancellation: identify the owned order
+  AwaitingCancellation --> Tracking: current approval
   CartEditing --> Preview
   Preview --> AwaitingApproval
   AwaitingApproval --> HighValueApproval: total above INR 2000
   AwaitingApproval --> Placement: explicit approval
   HighValueApproval --> Placement: second explicit approval
   Placement --> Tracking
-  AwaitingApproval --> Discovery: new chat turn
-  HighValueApproval --> Discovery: new chat turn
+  AwaitingApproval --> AwaitingApproval: ambiguous reply
+  AwaitingApproval --> CartEditing: explicit cart change
+  AwaitingApproval --> Discovery: decline
+  HighValueApproval --> CartEditing: explicit cart change
 ```
 
-The model can discover, edit and preview. A deterministic handler reads the current authenticated reply before invoking Gemini. Pending actions survive ambiguous replies and history restoration. Negatives and edits expire the checkout preview. Typed approval and the approval button share the same MCP placement path. Cancellation requires a current approval for the resolved order.
+The model can discover, edit and preview. A deterministic handler reads the current authenticated reply before invoking Gemini. A pending dish selection records the requested quantity and cart version separately from purchase or cancellation approval. A version check prevents an old answer from changing a cart edited elsewhere. Explicit multi-item choices are resolved against MCP menu results and written in one validated cart operation. Declines and edits revoke the existing preview through MCP. Typed approval and the approval button share the same placement tool. Cancellation requires a current approval for the resolved order.
 
 Order creation locks the user and confirmation in a transaction, checks cart version, profile version, address, expiry and the pricing snapshot, revalidates eligibility, consumes the confirmation and clears the cart. A unique order confirmation prevents duplicate placement. High-value checkout first issues a challenge on that same confirmation record. A distinct approval presents the challenge and acknowledgement in a separate request. External clients must obtain real human consent.
 

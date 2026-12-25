@@ -1,6 +1,7 @@
 import express from 'express'
 import { makeApp } from '../server/app.js'
 import { database } from '../server/db.js'
+import { resendDelivery } from '../server/password-reset.js'
 
 const app = express()
 app.disable('x-powered-by')
@@ -16,6 +17,7 @@ async function initialize() {
   return makeApp(db, {
     secret: JWT_SECRET, origin, mcpUrl: `${origin}/mcp`, secure: true, proxyHops: 1,
     model: GENIE_MODEL, googleKey: GOOGLE_GENERATIVE_AI_API_KEY,
+    deliverReset: resendDelivery(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM),
   })
 }
 

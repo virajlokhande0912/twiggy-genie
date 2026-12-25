@@ -13,6 +13,7 @@ import type { Dish, Profile } from '../server/domain.js'
 import { connectMcp } from '../server/mcp.js'
 import { highValueAcknowledgement } from '../server/commerce.js'
 import { acquireTurn } from '../server/coordination.js'
+import { cityWeather } from '../server/weather.js'
 import { approvalIntent, extractConstraints, orderPortions } from '../server/chat-intent.js'
 
 const midday = new Date('2026-12-23T07:00:00Z')
@@ -20,6 +21,7 @@ let now = midday
 let db: Database
 let server: Server
 let base: string
+const resetMail = new Map<string, string>()
 const fixtureProfile: Profile = {
   id: '', name: 'Test', city: 'Bengaluru', address: 'Test street', lat: null, lng: null,
   diet: 'veg', allergens: [], budget_paise: null, profile_version: 0,
@@ -37,7 +39,8 @@ beforeAll(async () => {
   server = createServer().listen(0, '127.0.0.1')
   await once(server, 'listening')
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-  server.on('request', makeApp(db, { origin: 'http://localhost', mcpUrl: base + '/mcp', secret: randomBytes(32), now: () => now }))
+  server.on('request', makeApp(db, { origin: 'http://localhost', mcpUrl: base + '/mcp', secret: randomBytes(32), now: () => now,
+    deliverReset: async (email, link) => { resetMail.set(email, link) } }))
 }, 60_000)
 afterAll(async () => {
   if (server) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
@@ -386,6 +389,109 @@ describe('competition evaluator contract over Streamable HTTP', () => {
     expect(wrongVerb.order).toBeUndefined()
     expect((await request(`/api/orders/${ordered.order.id}`, 'GET', undefined, token)).data.status).toBe('PLACED')
     expect((await chat(token, 'Yes, cancel my order.', cancel.conversation.id)).order.status).toBe('CANCELLED')
+  })
+})
+
+describe('customer experience regressions', () => {
+  it('uses a current weather observation and degrades when the weather provider is unavailable', async () => {
+    const rainy = await cityWeather(db, 'Chennai', async () => Response.json({
+      current: { time: new Date().toISOString().slice(0, 16), temperature_2m: 22, weather_code: 61 },
+    }))
+    expect(rainy).toMatchObject({ kind: 'rain', temperature: 22, queries: ['soup', 'tea', 'samosa'] })
+    const unavailable = await cityWeather(db, 'Delhi', async () => new Response(null, { status: 503 }))
+    expect(unavailable).toBeNull()
+    const token = await user({ city: 'Delhi', allergens: ['groundnut'], budget: 500 })
+    const fallback = await request('/api/recommendations?weather=true', 'GET', undefined, token)
+    expect(fallback.status).toBe(200)
+    expect(fallback.data).toMatchObject({ weather: null, weatherMatches: [], meal: { mealPeriod: 'lunch' } })
+    for (const venue of fallback.data.meal.matches) {
+      expect(venue.open).toBe(true)
+      for (const dish of venue.dishes) {
+        expect(dish.allergens).not.toContain('peanut')
+        expect(dish.pricePaise).toBeLessThanOrEqual(50000)
+      }
+    }
+  })
+  it('adds paneer through MCP and resolves the previously shown second option', async () => {
+    const token = await user({ budget: 1500 })
+    const asked = await chat(token, 'Find paneer options.')
+    expect(asked.trace).toEqual(['search_restaurants'])
+    const catalogue = asked.catalogue.data.matches.slice(0, 3).flatMap((venue: { dishes: { id: string }[] }) => venue.dishes.slice(0, 2))
+    expect(catalogue.length).toBeGreaterThanOrEqual(2)
+    expect((await request('/api/cart', 'GET', undefined, token)).data.items).toEqual([])
+    const picked = await chat(token, 'Add the second option.', asked.conversation.id)
+    expect(picked.trace).toEqual(['add_to_cart'])
+    expect(picked.cart.items).toMatchObject([{ id: catalogue[1].id, quantity: 1 }])
+    const resized = await chat(token, 'Make it two.', asked.conversation.id)
+    expect(resized.cart.items).toMatchObject([{ id: catalogue[1].id, quantity: 2 }])
+    const separate = await user({ budget: 500 })
+    const paneer = await chat(separate, 'Add one paneer dish to my cart.')
+    expect(paneer.trace).toContain('add_to_cart')
+    expect(paneer.cart.items[0].name).toMatch(/paneer/i)
+    expect(paneer.cart.items[0].quantity).toBe(1)
+    expect((await request('/api/orders', 'GET', undefined, separate)).data).toEqual([])
+  })
+
+  it('lets only the group host approve the exact shared cart and rechecks participant restrictions', async () => {
+    const owner = await user({ budget: 1000 })
+    const guest = await user({ allergens: ['groundnut'], budget: 400 })
+    const outsider = await user()
+    const created = await request('/api/groups', 'POST', { restaurantId: 'R001' }, owner)
+    expect(created.status).toBe(201)
+    const { id, invite } = created.data
+    const path = '/api/groups/' + id
+    expect((await request(path, 'GET', undefined, outsider)).status).toBe(404)
+    expect((await request('/api/groups/join', 'POST', { invite }, guest)).data.id).toBe(id)
+    const rotated = await request(path + '/invite', 'POST', {}, owner)
+    expect((await request('/api/groups/join', 'POST', { invite }, outsider)).status).toBe(404)
+    expect((await request('/api/groups/join', 'POST', { invite: rotated.data.invite }, outsider)).data.id).toBe(id)
+    const initial = (await request(path, 'GET', undefined, owner)).data
+    expect(initial.members).toBe(3)
+    const blocked = await request(path, 'PATCH', { dishId: 'D0010', quantity: 1, version: initial.version }, owner)
+    expect(blocked.data.error.code).toBe('GROUP_RESTRICTION')
+    const hostAdded = await request(path, 'PATCH', { dishId: 'D0001', quantity: 1, version: initial.version }, owner)
+    const guestAdded = await request(path, 'PATCH', { dishId: 'D0007', quantity: 1, version: hostAdded.data.version }, guest)
+    expect(guestAdded.data.totalPaise).toBe(62900)
+    expect(guestAdded.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'D0001', mine: 0 }), expect.objectContaining({ id: 'D0007', mine: 1 })]))
+    expect((await request('/api/cart', 'GET', undefined, guest)).data.items).toEqual([])
+    expect((await request(path + '/review', 'POST', { version: guestAdded.data.version }, guest)).status).toBe(403)
+    const staged = await request(path + '/review', 'POST', { version: guestAdded.data.version }, owner)
+    expect(staged.data.groupId).toBe(id)
+    expect((await add(owner)).data.error.code).toBe('GROUP_CART_LOCKED')
+    const pending = await preview(owner)
+    expect((await place(guest, pending.data.confirmationId)).data.error.code).toBe('INVALID_CONFIRMATION')
+    expect((await request('/api/orders', 'GET', undefined, owner)).data).toEqual([])
+    await request('/api/profile', 'PUT', { name: 'Guest', address: '123 Test Road', city: 'Bengaluru', diet: 'jain', allergens: ['peanut'], budget: 400 }, guest)
+    expect((await place(owner, pending.data.confirmationId)).data.error.code).toBe('GROUP_RESTRICTION')
+    await request('/api/profile', 'PUT', { name: 'Guest', address: '123 Test Road', city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 400 }, guest)
+    expect((await place(owner, pending.data.confirmationId)).status).toBe(201)
+    expect((await request(path, 'GET', undefined, guest)).data.status).toBe('placed')
+    expect((await request('/api/orders', 'GET', undefined, guest)).data).toEqual([])
+  })
+
+  it('delivers a single-use recovery link through a controlled mail sink and revokes old sessions', async () => {
+    const email = 'recovery-test@example.com'
+    const password = 'original-recovery-password'
+    const registered = await request('/api/auth/signup', 'POST', { email, password,
+      profile: { name: 'Recovery tester', city: 'Bengaluru', diet: 'veg', address: '123 Test Lane' } })
+    const originalCookie = registered.headers.get('set-cookie')!.split(';')[0]
+    const result = await Promise.all([
+      request('/api/auth/forgot', 'POST', { email }),
+      request('/api/auth/forgot', 'POST', { email: 'unregistered-recovery@example.com' }),
+    ])
+    expect(result.map(item => [item.status, item.data])).toEqual([[204, null], [204, null]])
+    expect(resetMail.has('unregistered-recovery@example.com')).toBe(false)
+    const token = resetMail.get(email)!.split('/').at(-1)!
+    await db.query("UPDATE password_resets SET expires_at=now()-interval '1 second'")
+    expect((await request('/api/auth/reset', 'POST', { token, password: 'updated-recovery-password' })).data.error.code).toBe('INVALID_RESET')
+    expect((await request('/api/auth/forgot', 'POST', { email })).status).toBe(204)
+    const fresh = resetMail.get(email)!.split('/').at(-1)!
+    const reset = { token: fresh, password: 'updated-recovery-password' }
+    expect((await request('/api/auth/reset', 'POST', reset)).status).toBe(204)
+    expect((await request('/api/auth/reset', 'POST', reset)).data.error.code).toBe('INVALID_RESET')
+    expect((await request('/api/profile', 'GET', undefined, undefined, originalCookie)).status).toBe(401)
+    expect((await request('/api/auth/login', 'POST', { email, password })).status).toBe(401)
+    expect((await request('/api/auth/login', 'POST', { email, password: reset.password })).status).toBe(200)
   })
 })
 

@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { z } from 'zod'
 import { makeApp } from './app.js'
 import { database, migrate } from './db.js'
+import { resendDelivery } from './password-reset.js'
 
 const env = z.object({
   NODE_ENV: z.string().optional(), PORT: z.coerce.number().int().min(1).max(65535).default(4173),
@@ -28,6 +29,7 @@ const app = makeApp(db, {
   secret: env.JWT_SECRET ?? randomBytes(32), origin, mcpUrl: `http://127.0.0.1:${env.PORT}/mcp`,
   secure: production, proxyHops: env.TRUST_PROXY_HOPS, confirmationSeconds: env.CONFIRMATION_SECONDS,
   simulationSpeed: env.SIMULATION_SPEED, model: env.GENIE_MODEL, googleKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
+  deliverReset: resendDelivery(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM),
 })
 const cleanup = setInterval(() => {
   void db.transaction(async sql => {

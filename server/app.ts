@@ -9,15 +9,19 @@ import { Auth, getProfile, loginInput, signupInput, updateProfile } from './auth
 import { menu, restaurantById, restaurantCard, search } from './catalogue.js'
 import { Commerce, highValueAcknowledgement } from './commerce.js'
 import type { Database } from './db.js'
-import { cartInput, evaluatorInput, filterInput, problem, Problem, profileInput, restaurantId, uuid } from './domain.js'
+import { cartInput, dishId, evaluatorInput, filterInput, problem, Problem, profileInput, restaurantId, uuid } from './domain.js'
 import { handleMcp } from './mcp.js'
 import { acquireTurn, limitRequests } from './coordination.js'
 import { mergeConstraints } from './safety.js'
 import type { Constraints, Filter } from './domain.js'
+import { requestReset, resetPassword, type ResetDelivery } from './password-reset.js'
+import { Groups } from './groups.js'
+import { cityWeather } from './weather.js'
 
 type Config = {
   secret: string | Uint8Array; origin: string; mcpUrl: string; secure?: boolean; proxyHops?: number
   now?: () => Date; confirmationSeconds?: number; simulationSpeed?: number; model?: string; googleKey?: string
+  deliverReset?: ResetDelivery
 }
 const cookie = 'twiggy_session'
 const checkout = z.strictObject({
@@ -59,6 +63,7 @@ export function makeApp(db: Database, config: Config) {
   if (config.proxyHops) app.set('trust proxy', config.proxyHops)
   const auth = new Auth(db, config.secret)
   const commerce = new Commerce(db, config.now, config.confirmationSeconds, config.simulationSpeed)
+  const groups = new Groups(db, commerce.now)
   const agent = new Agent(db, config.mcpUrl, config.model, config.googleKey, commerce.now)
   const streams = new Map<string, number>()
   const cookieOptions = { httpOnly: true, secure: Boolean(config.secure), sameSite: 'strict' as const, path: '/' }
@@ -108,6 +113,25 @@ export function makeApp(db: Database, config: Config) {
     await auth.logout(identity.id, identity.session)
     res.clearCookie(cookie, cookieOptions).status(204).end()
   })
+  app.post('/api/auth/forgot', limiter(8, 60_000), async (req, res) => {
+    const { email } = loginInput.pick({ email: true }).parse(req.body)
+    if (!config.deliverReset) throw new Problem('RESET_UNAVAILABLE', 'Password recovery email is temporarily unavailable.', 503)
+    await limitRequests(db, `password-reset:${ipScope(req)}`, 8)
+    const wait = new Promise(resolve => setTimeout(resolve, 5250))
+    try {
+      await limitRequests(db, `password-account:${createHash('sha256').update(email).digest('hex')}`, 2)
+      await requestReset(db, config.origin, email, config.deliverReset)
+    } catch (error) {
+      if (!(error instanceof Problem && error.status === 429)) throw error
+    } finally { await wait }
+    res.status(204).end()
+  })
+  app.post('/api/auth/reset', limiter(10, 60_000), async (req, res) => {
+    const input = loginInput.pick({ password: true }).extend({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).parse(req.body)
+    await limitRequests(db, `password-confirm:${ipScope(req)}`, 10)
+    await resetPassword(db, input.token, input.password)
+    res.clearCookie(cookie, cookieOptions).status(204).end()
+  })
   app.post('/api/eval/token', limiter(80, 60_000), async (req, res) => {
     const input = evaluatorInput.parse(req.body)
     await limitRequests(db, `evaluator:${ipScope(req)}`, 60)
@@ -134,6 +158,33 @@ export function makeApp(db: Database, config: Config) {
     res.json(await menu(db, await getProfile(db, id), restaurantId.parse(req.params.id),
       await activeFilters(id, filters(req.query, false)), commerce.now()))
   })
+  app.get('/api/recommendations', async (req, res) => {
+    const id = await user(req)
+    const profile = await getProfile(db, id)
+    const filter = await activeFilters(id, filters({ city: profile.city, limit: '4' }))
+    const now = commerce.now()
+    const meal = await search(db, profile, { ...filter, mealPeriod: 'now' }, now)
+    const weather = req.query.weather === 'true' ? await cityWeather(db, profile.city) : null
+    for (const query of weather?.queries ?? []) {
+      const result = await search(db, profile, { ...filter, query }, now)
+      if (result.total) { res.json({ meal, weather, weatherMatches: result.matches }); return }
+    }
+    res.json({ meal, weather, weatherMatches: [] })
+  })
+  app.get('/api/groups', async (req, res) => res.json(await groups.list(await user(req))))
+  app.post('/api/groups', limiter(12, 60_000), async (req, res) =>
+    res.status(201).json(await groups.create(await user(req), z.strictObject({ restaurantId }).parse(req.body).restaurantId)))
+  app.post('/api/groups/join', limiter(30, 60_000), async (req, res) =>
+    res.json(await groups.join(await user(req), z.strictObject({ invite: z.string().regex(/^[\w-]{32}$/) }).parse(req.body).invite)))
+  app.get('/api/groups/:id', async (req, res) => res.json(await groups.view(await user(req), uuid.parse(req.params.id))))
+  app.patch('/api/groups/:id', async (req, res) => {
+    const input = z.strictObject({ dishId, quantity: z.number().int().min(0).max(20), version: z.number().int().min(0) }).parse(req.body)
+    res.json(await groups.change(await user(req), uuid.parse(req.params.id), input.dishId, input.quantity, input.version))
+  })
+  app.post('/api/groups/:id/invite', limiter(20, 60_000), async (req, res) =>
+    res.json(await groups.rotate(await user(req), uuid.parse(req.params.id))))
+  app.post('/api/groups/:id/review', async (req, res) =>
+    res.json(await commerce.stageGroup(await user(req), uuid.parse(req.params.id), z.strictObject({ version: z.number().int().min(0) }).parse(req.body).version)))
   app.get('/api/cart', async (req, res) => res.json(await commerce.cart(await user(req))))
   app.patch('/api/cart', async (req, res) => {
     const { edit, version } = z.strictObject({ edit: cartInput, version: z.number().int().min(0).optional() }).parse(req.body)

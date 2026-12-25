@@ -82,3 +82,36 @@ export async function applySwap(run: AgentTool, cart: Cart, from: string, to: st
 export function quantityTarget(cart: Cart, name: string) {
   return namedDish(cart.items, name)
 }
+
+export async function addNamedDish(run: AgentTool, cart: Cart, name: string, quantity: number, location?: string) {
+  const wanted = label(name.split(/\s+from\s+/i)[0].replace(/\s+(?:dish|meal)$/i, ''))
+  if (cart.restaurant && location && label(cart.restaurant.name) !== label(location)) {
+    return 'Your cart is from another restaurant. Clear it first if you want to switch.'
+  }
+  let options: Dish[]
+  if (cart.restaurant) {
+    const result = await run('get_menu', { restaurantId: cart.restaurant.id, query: wanted, openOnly: true, limit: 20 })
+    if (result.error) return failure(result)!
+    options = (result.data as { matches: Dish[] }).matches
+  } else {
+    const result = await run('search_restaurants', { query: location ?? wanted, limit: 12 })
+    if (result.error) return failure(result)!
+    const venues = (result.data as { matches: { id: string; name: string; dishes: Dish[] }[] }).matches
+    if (location) {
+      const venue = venues.find(venue => label(venue.name) === label(location))
+      if (!venue) return 'I couldn’t find that restaurant with eligible options. Would you like to see other restaurants?'
+      const menu = await run('get_menu', { restaurantId: venue.id, query: wanted, openOnly: true, limit: 20 })
+      if (menu.error) return failure(menu)!
+      options = (menu.data as { matches: Dish[] }).matches
+    } else options = venues.flatMap(venue => venue.dishes)
+  }
+  options = options.filter(dish => label(dish.name).includes(wanted))
+    .sort((a, b) => Number(label(b.name) === wanted) - Number(label(a.name) === wanted) || a.pricePaise - b.pricePaise)
+  const candidate = options.find(dish => cart.safety.maxBudgetPaise === null ||
+    cart.totalPaise + dish.pricePaise * quantity <= cart.safety.maxBudgetPaise)
+  if (!candidate) return options.length
+    ? 'Those servings would take your cart over budget. Try a smaller quantity or ask for a lower-priced option.'
+    : 'I couldn’t verify a matching dish with your current restrictions. Would you like to see eligible alternatives?'
+  const result = await run('add_to_cart', { dishId: candidate.id, quantity })
+  return failure(result) ?? cartReceipt(result.data as Cart)
+}

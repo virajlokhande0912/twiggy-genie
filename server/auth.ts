@@ -98,9 +98,11 @@ export class Auth {
       'SELECT id,password_hash FROM users WHERE email=$1', [input.email],
     )
     if (!await bcrypt.compare(input.password, row?.password_hash ?? await unusedHash) || !row) throw forbidden()
-    return this.db.transaction(async sql => ({
-      token: await this.issue(sql, row.id, 86400), profile: await getProfile(sql, row.id),
-    }))
+    return this.db.transaction(async sql => {
+      const [current] = await sql.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id=$1 FOR UPDATE', [row.id])
+      if (!current || current.password_hash !== row.password_hash) throw forbidden()
+      return { token: await this.issue(sql, row.id, 86400), profile: await getProfile(sql, row.id) }
+    })
   }
   async evaluator(input: z.infer<typeof evaluatorInput>) {
     return this.db.transaction(async sql => {

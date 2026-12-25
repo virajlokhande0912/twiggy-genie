@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { Database, Sql } from './db.js'
 import { estimateLocation, getProfile } from './auth.js'
 import { dishCard, restaurantById, restaurantCard } from './catalogue.js'
+import { memberGroup, validateGroup } from './groups.js'
 import { Problem, toPaise, type CartLine, type Constraints, type Dish, type Edit, type Profile } from './domain.js'
 import { allergyNotice, dishProblem, effective, highValuePaise, isOpen, mergeConstraints, travelMinutes } from './safety.js'
 
-type CartRow = { id: string; version: number; items: CartLine[]; constraints: Constraints }
+type CartRow = { id: string; version: number; items: CartLine[]; constraints: Constraints; group_id?: string | null }
 type Confirmation = {
   cart_id: string; cart_version: number; profile_version: number
   total_paise: number; address: string; expires_at: Date; consumed_at: Date | null
@@ -29,9 +30,17 @@ function requireRestaurant(cart: Cart, requestedRestaurant?: string) {
 }
 
 async function cartRow(sql: Sql, id: string) {
-  const [cart] = await sql.query<CartRow>('SELECT id,version,items,constraints FROM carts WHERE user_id=$1', [id])
+  const [cart] = await sql.query<CartRow>('SELECT id,version,items,constraints,group_id FROM carts WHERE user_id=$1', [id])
   if (!cart) throw new Problem('CART_NOT_FOUND', 'Cart not found.', 404)
   return cart
+}
+async function checkStagedGroup(sql: Sql, row: CartRow, userId: string, now: Date) {
+  if (!row.group_id) return
+  const { items } = await validateGroup(sql, await memberGroup(sql, row.group_id, userId, true), now, true)
+  const quantities = new Map(items.map(line => [line.dishId, line.quantity]))
+  if (quantities.size !== row.items.length || row.items.some(line => quantities.get(line.dishId) !== line.quantity)) {
+    throw new Problem('STALE_GROUP', 'Group membership or items changed. Clear this review and reopen the group.', 409)
+  }
 }
 
 async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
@@ -69,6 +78,7 @@ async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
   }
   return {
     version: cart.version, items, restaurant: restaurant ? restaurantCard(restaurant, now) : null,
+    ...(cart.group_id ? { groupId: cart.group_id } : {}),
     subtotalPaise, deliveryPaise: 0, taxPaise: 0, totalPaise: subtotalPaise, etaMinutes,
     etaLocation: (profile.lat === null ? 'city-centre' : 'provided-coordinates') as 'city-centre' | 'provided-coordinates',
     safety: {
@@ -168,10 +178,17 @@ export class Commerce {
     return this.db.transaction(async sql => {
       const profile = await getProfile(sql, id, true)
       const previous = await cartRow(sql, id)
+      if (previous.group_id && edit.operation !== 'clear') {
+        throw new Problem('GROUP_CART_LOCKED', 'Review the shared cart or clear it to return to group editing.', 409)
+      }
       if (expectedVersion !== undefined && previous.version !== expectedVersion) {
         throw new Problem('STALE_CART', 'Reload the cart before editing it again.', 409)
       }
       const next = editCart(previous, edit, keepConstraints)
+      if (previous.group_id) {
+        await sql.query('UPDATE order_groups SET staged_at=NULL,version=version+1 WHERE id=$1 AND placed_at IS NULL', [previous.group_id])
+        next.group_id = null
+      }
       const current = await hydrate(sql, profile, next, this.now())
       if (edit.operation === 'add' || edit.operation === 'replace' || edit.operation === 'set_items') requireRestaurant(current, requestedRestaurant)
       if (edit.operation === 'replace' || (edit.operation === 'set_items' && previous.items.length)) {
@@ -192,10 +209,28 @@ export class Commerce {
         throw new Problem('PROFILE_BUDGET_LIMIT', 'This budget exceeds your profile limit. Change it explicitly in Profile.', 409)
       }
       if (edit.operation !== 'constraints') validateCart(current)
-      await sql.query('UPDATE carts SET version=$2,items=$3,constraints=$4 WHERE id=$1', [
-        next.id, next.version, JSON.stringify(next.items), JSON.stringify(next.constraints),
+      await sql.query('UPDATE carts SET version=$2,items=$3,constraints=$4,group_id=$5 WHERE id=$1', [
+        next.id, next.version, JSON.stringify(next.items), JSON.stringify(next.constraints), next.group_id ?? null,
       ])
       return current
+    })
+  }
+  async stageGroup(id: string, groupId: string, version: number) {
+    return this.db.transaction(async sql => {
+      const profile = await getProfile(sql, id, true)
+      const group = await memberGroup(sql, groupId, id, true)
+      if (group.host_id !== id) throw new Problem('GROUP_HOST_ONLY', 'Only the host can review the group order.', 403)
+      if (group.version !== version) throw new Problem('STALE_GROUP', 'The shared cart changed. Refresh before reviewing it.', 409)
+      if (group.staged_at || group.placed_at) throw new Problem('GROUP_LOCKED', 'This group has already been submitted for review.', 409)
+      const row = await cartRow(sql, id)
+      if (row.items.length) throw new Problem('PERSONAL_CART_NOT_EMPTY', 'Clear your personal cart before reviewing the group order.', 409)
+      const now = this.now()
+      const { items } = await validateGroup(sql, group, now, true)
+      const result = await hydrate(sql, profile, { ...row, version: row.version + 1, items, group_id: groupId }, now)
+      validateCart(result, true)
+      await sql.query('UPDATE carts SET version=version+1,items=$2,group_id=$3 WHERE id=$1', [row.id, JSON.stringify(items), groupId])
+      await sql.query('UPDATE order_groups SET staged_at=$2,version=version+1 WHERE id=$1', [groupId, now])
+      return result
     })
   }
   async preview(id: string, requestedRestaurant?: string): Promise<Preview> {
@@ -203,6 +238,7 @@ export class Commerce {
       const profile = await getProfile(sql, id, true)
       const row = await cartRow(sql, id)
       const now = this.now()
+      await checkStagedGroup(sql, row, id, now)
       const cart = await hydrate(sql, profile, row, now)
       validateCart(cart, true)
       requireRestaurant(cart, requestedRestaurant)
@@ -237,6 +273,7 @@ export class Commerce {
           confirmation.profile_version !== profile.profile_version || confirmation.address !== profile.address) {
         throw new Problem('STALE_CONFIRMATION', 'The cart or delivery profile changed. Preview again.', 409)
       }
+      await checkStagedGroup(sql, row, id, now)
       const cart = await hydrate(sql, profile, row, now)
       validateCart(cart, true)
       const [unchanged] = await sql.query('SELECT id FROM confirmations WHERE id=$1 AND snapshot=$2::jsonb AND total_paise=$3', [
@@ -263,7 +300,8 @@ export class Commerce {
         new Date(schedule.at(-1)!.at), JSON.stringify(schedule),
       ])
       await sql.query('UPDATE confirmations SET consumed_at=$2 WHERE id=$1', [confirmationId, now])
-      await sql.query("UPDATE carts SET version=version+1,items='[]',constraints='{}' WHERE id=$1", [row.id])
+      if (row.group_id) await sql.query('UPDATE order_groups SET placed_at=$2,version=version+1 WHERE id=$1', [row.group_id, now])
+      await sql.query("UPDATE carts SET version=version+1,items='[]',constraints='{}',group_id=NULL WHERE id=$1", [row.id])
       return representOrder(order, now)
     })
   }

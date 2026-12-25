@@ -13,7 +13,7 @@ const env = z.object({
   DATABASE_SCHEMA: z.enum(['public', 'twiggy']).default('public'),
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().optional(), GENIE_MODEL: z.string().optional(),
   CONFIRMATION_SECONDS: z.coerce.number().int().min(20).max(900).default(300),
-  SIMULATION_SPEED: z.coerce.number().min(1).max(120).default(60),
+  SIMULATION_SPEED: z.coerce.number().min(1).max(120).default(1),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
 }).parse(Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== '')))
 const production = env.NODE_ENV === 'production'

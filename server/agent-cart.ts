@@ -59,18 +59,24 @@ export async function applyComposition(run: AgentTool, cart: Cart, choices: Choi
 
 export async function applySwap(run: AgentTool, cart: Cart, from: string, to: string) {
   const candidates = cart.items.filter(item => label(item.name).includes(label(from)))
-  const item = namedDish(cart.items, from) ?? (candidates.length === 1 ? candidates[0] : undefined)
+  const item = namedDish(cart.items, from) ?? (candidates.length === 1 ? candidates[0] :
+    /^(?:this|that|current|the) dish$/i.test(from) && cart.items.length === 1 ? cart.items[0] : undefined)
   const restaurantId = cart.restaurant?.id
   if (!item || !restaurantId) return 'Which dish in your cart would you like to swap?'
   const lessSpicy = /\b(?:less spicy|milder|mild)\b/i.test(to)
+  const cheaper = /\b(?:cheaper|lower[- ]priced|less expensive)\b/i.test(to)
   if (lessSpicy && item.spice === 0) return 'That dish is already at the lowest spice level. Which replacement would you like?'
+  if (cheaper && item.pricePaise <= 1) return 'I couldn’t find a cheaper replacement.'
   const menu = await run('get_menu', { restaurantId, openOnly: true, limit: 20,
-    ...(lessSpicy ? { maxSpice: item.spice - 1 } : { query: label(to) }),
+    ...(lessSpicy ? { maxSpice: item.spice - 1 } : {}),
+    ...(cheaper ? { maxPrice: (item.pricePaise - 1) / 100 } : {}),
+    ...(!lessSpicy && !cheaper ? { query: label(to) } : {}),
   })
   const issue = failure(menu)
   if (issue) return issue
   const options = (menu.data as { matches: Dish[] } | undefined)?.matches ?? []
-  const replacement = lessSpicy ? options[0] : menuDish(options, to)
+  const replacement = cheaper ? options.sort((a, b) => a.pricePaise - b.pricePaise)[0] :
+    lessSpicy ? options[0] : menuDish(options, to)
   if (!replacement) return 'I couldn’t find an eligible replacement in this restaurant. Which other dish would you like?'
   const changed = await run('edit_cart', {
     edit: { operation: 'replace', dishId: item.id, replacementId: replacement.id, lessSpicy },

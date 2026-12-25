@@ -174,12 +174,21 @@ export function makeApp(db: Database, config: Config) {
   app.get('/api/groups', async (req, res) => res.json(await groups.list(await user(req))))
   app.post('/api/groups', limiter(12, 60_000), async (req, res) =>
     res.status(201).json(await groups.create(await user(req), z.strictObject({ restaurantId }).parse(req.body).restaurantId)))
-  app.post('/api/groups/join', limiter(30, 60_000), async (req, res) =>
-    res.json(await groups.join(await user(req), z.strictObject({ invite: z.string().regex(/^[\w-]{32}$/) }).parse(req.body).invite)))
+  app.post('/api/groups/join', limiter(30, 60_000), async (req, res) => {
+    const id = await user(req)
+    const input = z.strictObject({ invite: z.string().regex(/^[\w-]{32}$/) }).safeParse(req.body)
+    if (!input.success) throw new Problem('INVALID_INVITE', 'This invitation is invalid. Ask the group host for a fresh link.', 404)
+    res.json(await groups.join(id, input.data.invite))
+  })
   app.get('/api/groups/:id', async (req, res) => res.json(await groups.view(await user(req), uuid.parse(req.params.id))))
+  app.get('/api/groups/:id/menu', async (req, res) => res.json(await groups.menu(await user(req), uuid.parse(req.params.id),
+    z.coerce.number().int().min(1).max(100).default(1).parse(req.query.page))))
   app.patch('/api/groups/:id', async (req, res) => {
-    const input = z.strictObject({ dishId, quantity: z.number().int().min(0).max(20), version: z.number().int().min(0) }).parse(req.body)
-    res.json(await groups.change(await user(req), uuid.parse(req.params.id), input.dishId, input.quantity, input.version))
+    const { dishId: dish, ...change } = z.union([
+      z.strictObject({ dishId, quantity: z.number().int().min(0).max(20), version: z.number().int().min(0) }),
+      z.strictObject({ dishId, delta: z.union([z.literal(-1), z.literal(1)]) }),
+    ]).parse(req.body)
+    res.json(await groups.change(await user(req), uuid.parse(req.params.id), dish, change))
   })
   app.post('/api/groups/:id/invite', limiter(20, 60_000), async (req, res) =>
     res.json(await groups.rotate(await user(req), uuid.parse(req.params.id))))
@@ -229,7 +238,7 @@ export function makeApp(db: Database, config: Config) {
         const encoded = JSON.stringify(payload)
         if (last !== encoded) {
           last = encoded
-          emit('update', payload)
+          emit('update', { ...payload, serverTime: commerce.now().toISOString() })
         } else res.write(': heartbeat\n\n')
         if (orderId && ['DELIVERED', 'CANCELLED'].includes(orders[0].status)) break
         await delay(2500, undefined, { signal: controller.signal })
@@ -244,6 +253,23 @@ export function makeApp(db: Database, config: Config) {
     'SELECT id,title,state FROM conversations WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 30', [await user(req)],
   )))
   app.get('/api/conversations/:id', async (req, res) => res.json(await conversation(db, await user(req), uuid.parse(req.params.id))))
+  app.delete('/api/conversations/:id', async (req, res) => {
+    const owner = await user(req)
+    const id = uuid.parse(req.params.id)
+    const release = await acquireTurn(db, owner)
+    try {
+      await db.transaction(async sql => {
+        const [removed] = await sql.query<{ pending: { confirmationId?: string } | null }>(
+          'DELETE FROM conversations WHERE id=$1 AND user_id=$2 RETURNING pending', [id, owner],
+        )
+        if (!removed) throw new Problem('CONVERSATION_NOT_FOUND', 'Conversation not found.', 404)
+        const confirmationId = removed.pending?.confirmationId
+        if (confirmationId) await sql.query('UPDATE confirmations SET expires_at=LEAST(expires_at,$3) WHERE id=$1 AND user_id=$2 AND consumed_at IS NULL',
+          [confirmationId, owner, commerce.now()])
+      })
+      res.status(204).end()
+    } finally { await release().catch(() => undefined) }
+  })
   app.post('/api/chat', limiter(100, 60_000), async (req, res) => {
     const identity = await verify(req)
     const input = chat.parse(req.body)

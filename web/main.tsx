@@ -373,16 +373,35 @@ function Guide({ trace }: { trace: Trace[] }) {
     <h2>3. Try the tools</h2><p>Call <code>search_restaurants</code>, <code>get_menu</code> and <code>view_cart</code>. Show the preview and obtain explicit user approval before placing a simulated order.</p>
   </section>
 }
-function Orders({ orders, cancel }: { orders: Order[]; cancel: (id: string) => void }) {
-  const [selected, setSelected] = useState<string>()
+function Orders({ orders, cancel, selected, select, offset }: {
+  orders: Order[]; cancel: (id: string) => void; selected?: string; select: (id?: string) => void; offset: number
+}) {
+  const [clock, setClock] = useState(Date.now)
+  useEffect(() => {
+    if (!selected) return
+    const timer = setInterval(() => setClock(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [selected])
+  const remaining = (iso: string) => {
+    const seconds = Math.max(0, Math.ceil((Date.parse(iso) - clock - offset) / 1000))
+    return seconds < 60 ? (seconds ? 'under a minute' : 'due now') : Math.ceil(seconds / 60) + ' min left'
+  }
   return <section className="content-page"><p className="eyebrow">SIMULATED DELIVERY</p><h1>Orders</h1>
     {!orders.length && <p className="empty">Your simulated orders will appear here after checkout.</p>}
     <div className="order-list">{orders.map(order => <article className="restaurant" key={order.id}>
       <div className="restaurant-title"><div><p>{new Date(order.createdAt).toLocaleString('en-IN')}</p><h3>{order.cart.restaurant?.name}</h3></div><span>{order.status.replaceAll('_', ' ')}</span></div>
       <p>{order.cart.items.map(item => `${item.quantity} × ${item.name}`).join(', ')} · {rupees(order.cart.totalPaise)}</p>
-      <button className="text-button" onClick={() => setSelected(selected === order.id ? undefined : order.id)}>{selected === order.id ? 'Hide tracking' : 'Track order →'}</button>
+      <button className="text-button" onClick={() => select(selected === order.id ? undefined : order.id)}>{selected === order.id ? 'Hide tracking' : 'Track order →'}</button>
       {selected === order.id && <div className="timeline">
         {order.arrivalAt && <p>Simulated arrival {new Date(order.arrivalAt).toLocaleTimeString('en-IN')}</p>}
+        {order.tracking?.speed && order.tracking.speed > 1 ? <p>Accelerated demo · {order.tracking.speed}×</p> : null}
+        {order.arrivalAt && !['DELIVERED', 'CANCELLED'].includes(order.status) && order.tracking &&
+          <p>{!order.milestones.some(step => step.kind === 'PREPARATION_COMPLETE')
+            ? 'Until food is ready · ' + remaining(order.tracking.readyAt)
+            : order.status === 'OUT_FOR_DELIVERY' ? 'Until arrival · ' + remaining(order.arrivalAt)
+              : 'Until dispatch · ' + remaining(order.tracking.dispatchAt)}</p>}
+        {order.arrivalAt && ['PLACED', 'ACCEPTED', 'PREPARING'].includes(order.status) &&
+          <p>Until arrival · {remaining(order.arrivalAt)}</p>}
         {order.timeline.map(entry => <div key={entry.status}><b>{entry.status.replaceAll('_', ' ')}</b> <small>{new Date(entry.at).toLocaleTimeString('en-IN')}</small></div>)}
       </div>}
       {['PLACED', 'ACCEPTED', 'PREPARING'].includes(order.status) && <button className="secondary" onClick={() => cancel(order.id)}>Cancel order</button>}
@@ -401,6 +420,9 @@ function App() {
   const [cart, setCart] = useState<Cart | null>(null)
   const [orders, setOrders] = useState<Order[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [deleteTarget, setDeleteTarget] = useState<Conversation>()
+  const [deleting, setDeleting] = useState(false)
+  const removedChats = useRef(new Set<string>())
   const [conversationId, setConversationId] = useState<string>()
   const [messages, setMessages] = useState<Message[]>([])
   const [trace, setTrace] = useState<Trace[]>([])
@@ -417,6 +439,7 @@ function App() {
   const [highStep, setHighStep] = useState(false)
   const [highChallenge, setHighChallenge] = useState<string>()
   const [liveConnected, setLiveConnected] = useState(true)
+  const [serverOffset, setServerOffset] = useState(0)
   const [ready, setReady] = useState<boolean>()
   const [menuOpen, setMenuOpen] = useState(false)
   const bottom = useRef<HTMLDivElement>(null)
@@ -443,14 +466,15 @@ function App() {
   useEffect(() => {
     if (!profileId) return
     void api<Conversation[]>('/api/conversations').then(value => {
-      if (account.current === profileId) setConversations(value)
+      if (account.current === profileId) setConversations(value.filter(item => !removedChats.current.has(item.id)))
     }).catch(() => undefined)
     const source = new EventSource('/api/live')
     source.onopen = () => setLiveConnected(true)
     source.onerror = () => setLiveConnected(false)
     source.addEventListener('update', event => {
       if (account.current !== profileId) return
-      const data = JSON.parse(event.data) as { orders: Order[]; cart: Cart }
+      const data = JSON.parse(event.data) as { orders: Order[]; cart: Cart; serverTime?: string }
+      if (data.serverTime) setServerOffset(Date.parse(data.serverTime) - Date.now())
       observe(data.orders, true)
       setOrders(data.orders)
       setCart(current => current && current.version > data.cart.version ? current : data.cart)
@@ -473,7 +497,7 @@ function App() {
     if (thinking) return
     try {
       const data = await api<Conversation>(`/api/conversations/${id}`)
-      if (account.current !== profileId) return
+      if (account.current !== profileId || removedChats.current.has(id)) return
       setConversationId(id); setMessages(data.messages ?? []); setTrace([]); setSuggestions([]); setPreview(null); setTab('Genie')
       if (data.pending && 'confirmationId' in data.pending && Date.parse(data.pending.expiresAt) > Date.now()) {
         setPreviewSource('genie'); setPreview(data.pending); setHighStep(data.state === 'high_value_confirmation')
@@ -515,7 +539,7 @@ function App() {
       const received = pendingPreview as (Preview & { secondApproval?: boolean }) | null
       if (received) { setPreviewSource('genie'); setPreview(received); setHighStep(Boolean(received.secondApproval)) }
       const history = await api<Conversation[]>('/api/conversations')
-      if (!controller.signal.aborted) setConversations(history)
+      if (!controller.signal.aborted) setConversations(history.filter(item => !removedChats.current.has(item.id)))
     } catch (error) {
       if (controller.signal.aborted) return
       if (openedId) {
@@ -527,6 +551,20 @@ function App() {
     finally {
       if (chatRequest.current === controller) { chatRequest.current = null; setThinking(false) }
     }
+  }
+  async function deleteChat() {
+    if (!deleteTarget || thinking || deleting) return
+    const id = deleteTarget.id
+    setDeleting(true); setError('')
+    try {
+      await api('/api/conversations/' + id, 'DELETE')
+      if (account.current !== profileId) return
+      removedChats.current.add(id)
+      setConversations(current => current.filter(item => item.id !== id))
+      if (conversationId === id) { reset(); setPrompt('') }
+      setDeleteTarget(undefined)
+    } catch (problem) { setError(errorText(problem)) }
+    finally { setDeleting(false) }
   }
   async function edit(change: Edit) {
     setBusy(true); setError('')
@@ -583,6 +621,7 @@ function App() {
       setThinking(false); setConversationId(undefined); setMessages([]); setTrace([]); setSuggestions([]); setPrompt('')
       setPreview(null); setCartOpen(false); setMenuOpen(false); setError('')
       setProfile(null); setCart(null); setOrders([]); setConversations([]); setGroupInvite(undefined)
+      setDeleteTarget(undefined); removedChats.current.clear()
       history.replaceState(null, '', location.pathname); setRoute('')
     } catch (error) { setError(errorText(error)) }
   }
@@ -598,8 +637,11 @@ function App() {
       <nav aria-label="Workspace">{tabs.map(item => <button key={item.label} className={tab === item.label ? 'selected' : ''} onClick={() => {
         setTab(item.label); setMenuOpen(false); setError('')
       }} aria-current={tab === item.label ? 'page' : undefined}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav>
-      <div className="recent"><h2>Recent chats</h2>{conversations.length ? conversations.map(item => <button
-        key={item.id} disabled={thinking} onClick={() => { void openConversation(item.id); setMenuOpen(false) }}>{item.title}</button>) : <p>Your conversations appear here.</p>}</div>
+      <div className="recent"><h2>Recent chats</h2>{conversations.length ? conversations.map(item => <div className="recent-chat" key={item.id}>
+        <button disabled={thinking || deleting} onClick={() => { void openConversation(item.id); setMenuOpen(false) }}>{item.title}</button>
+        <button className="delete-chat" disabled={thinking || deleting} aria-label={'Delete chat: ' + item.title} title="Delete chat"
+          onClick={() => setDeleteTarget(item)}>×</button>
+      </div>) : <p>Your conversations appear here.</p>}</div>
       <div className="account"><span>{profile.name.slice(0, 1).toUpperCase()}</span><div><b>{profile.name}</b><small>{profile.city}</small></div><button aria-label="Sign out" title="Sign out" onClick={() => void logout()}>↗</button></div>
     </aside>
     <main className="main">
@@ -667,12 +709,14 @@ function App() {
         } catch (problem) { setError(errorText(problem)) }
         finally { setBusy(false) }
       }} />}
-      {tab === 'Groups' && <GroupPage id={section === 'groups' ? parameter : undefined} invite={section === 'join' ? parameter : undefined}
+      {tab === 'Groups' && <GroupPage id={section === 'groups' ? parameter : undefined} invite={section === 'join' ? parameter ?? '' : undefined}
         open={id => { if (account.current === profileId) navigate('groups/' + id) }} explore={() => setTab('Explore')} review={staged => {
           if (account.current === profileId) { setCart(staged); void review() }
         }}
-        share={groupInvite?.id === parameter ? groupInvite.url : ''} />}
-      {tab === 'Orders' && <Orders orders={orders} cancel={async id => {
+        share={groupInvite?.id === parameter ? groupInvite.url : ''} onShare={(id, url) => {
+          if (account.current === profileId) setGroupInvite({ id, url })
+        }} />}
+      {tab === 'Orders' && <Orders orders={orders} selected={parameter} offset={serverOffset} select={id => navigate(id ? 'orders/' + id : 'orders')} cancel={async id => {
         try {
           const updated = await api<Order>(`/api/orders/${id}/cancel`, 'POST', {})
           if (account.current !== profileId) return
@@ -704,6 +748,12 @@ function App() {
         if (previewSource === 'genie') { setPreview(null); void send('preview my order') }
         else void review()
       }}>Refresh preview</button>}
+    </Modal>}
+    {deleteTarget && <Modal title="Delete this chat?" close={() => { if (!deleting) setDeleteTarget(undefined) }}>
+      <p>This permanently deletes “{deleteTarget.title}”.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button className="secondary" disabled={deleting} onClick={() => setDeleteTarget(undefined)}>Keep chat</button>
+      <button className="primary" disabled={deleting} onClick={() => void deleteChat()}>{deleting ? 'Deleting…' : 'Delete chat'}</button>
     </Modal>}
   </div>
 }

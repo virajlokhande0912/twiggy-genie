@@ -44,3 +44,6 @@ dialog{width:min(520px,calc(100vw - 30px));max-height:87dvh;background:#fffaf8;b
 .group-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); padding: 8px 0; }
 .group-line > span { flex: 1; }
 .context-button { margin: 8px 0; }
+.recent-chat {display:flex;align-items:center;gap:2px}
+.recent-chat > button:first-child {min-width:0;flex:1}
+.recent-chat > .delete-chat {flex:0 0 27px;width:27px;padding:5px;text-align:center;font-size:16px}

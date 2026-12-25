@@ -120,3 +120,18 @@ export function extractConstraints(text: string): Constraints | null {
   })
   return budget || eta || diet || allergens.length || spicy || mild ? parsed : null
 }
+
+export function recommendationIntent(text: string, constraints: Constraints | null) {
+  const value = text.trim()
+  const browse = /^(?:please\s+)?(?:find|show|suggest|recommend|browse|list|what)\b/i.test(value) &&
+    !/\b(?:order|add|remove|replace|swap|buy|checkout)\b/i.test(value)
+  const broadGet = /^get me (?:jain|vegetarian|veg|eggetarian) food (?:within|in|under) \d+ (?:minutes?|mins?)[.!]?$/i.test(value)
+  const named = value.match(/^(?:please )?(?:find|show me|recommend)\s+([\p{L}][\p{L}\s-]{1,40}?)\s+(?:options|dishes)[.!]?$/iu)?.[1]
+  const meal = value.match(/\b(breakfast|lunch|snacks|dinner)\b/i)?.[1]?.toLowerCase()
+  const milder = /\b(?:less spicy|milder)\b/i.test(value)
+  const generic = /^(?:please )?(?:find|show me|suggest|recommend)\s+(?:something\b|(?:jain|vegetarian|veg|eggetarian) food\b)/i.test(value)
+  if (!browse && !broadGet) return { browse: false }
+  if (!(named || broadGet || (generic && (constraints || meal || milder)))) return { browse }
+  const query = named && !/^(?:jain|vegetarian|veg|eggetarian|spicy|mild|milder|less spicy)$/i.test(named) ? named : undefined
+  return { browse, filter: { ...constraints, ...(milder ? { maxSpice: 2 } : {}), ...(meal ? { mealPeriod: meal } : {}), ...(query ? { query } : {}) } }
+}

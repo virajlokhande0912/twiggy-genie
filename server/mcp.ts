@@ -37,6 +37,8 @@ const preview = cart.extend({ address: z.string(), confirmationId: uuid, expires
 const order = z.object({
   id: uuid, status: z.string(), createdAt: z.iso.datetime(), statusAt: z.iso.datetime(),
   arrivalAt: z.iso.datetime().nullable(), timeline: z.array(z.object({ status: z.string(), at: z.iso.datetime() })),
+  tracking: z.object({ preparationStartsAt: z.iso.datetime().nullable(), readyAt: z.iso.datetime(), dispatchAt: z.iso.datetime(), speed: z.number().nullable() }),
+  milestones: z.array(z.object({ kind: z.enum(['PREPARATION_COMPLETE', 'OUT_FOR_DELIVERY']), at: z.iso.datetime() })),
   cart, simulated: z.literal(true),
 })
 const noInput = z.strictObject({})

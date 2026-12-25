@@ -15,7 +15,7 @@ type Confirmation = {
 const stages = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'] as const
 type Stage = typeof stages[number]
 type OrderStatus = Stage | 'CANCELLED'
-type TimelineEntry = { status: OrderStatus; at: string }
+type TimelineEntry = { status: OrderStatus; at: string; readyAt?: string; speed?: number }
 type OrderRow = {
   id: string; snapshot: Cart; address: string; status: OrderStatus; created_at: Date
   status_at: Date; arrival_at: Date; schedule: TimelineEntry[]
@@ -142,18 +142,34 @@ function snapshot(cart: Cart) {
     etaMinutes: cart.etaMinutes, totalPaise: cart.totalPaise, safety: cart.safety,
   }
 }
-function createSchedule(now: Date, etaMinutes: number, speed: number) {
-  const duration = Math.max(4000, etaMinutes * 60_000 / speed)
-  return [0, 0.1, 0.25, 0.7, 1].map((fraction, index) => ({
-    status: stages[index], at: new Date(now.getTime() + fraction * duration).toISOString(),
-  }))
+function createSchedule(now: Date, cart: Cart, speed: number): TimelineEntry[] {
+  const prep = Math.max(...cart.items.map(item => item.prepMinutes)) * 60
+  const eta = cart.etaMinutes! * 60
+  // Acceptance and handoff are included in the existing travel allowance.
+  const at = (seconds: number) => new Date(now.getTime() + seconds * 1000 / speed).toISOString()
+  return [
+    { status: 'PLACED', at: at(0), speed },
+    { status: 'ACCEPTED', at: at(30) },
+    { status: 'PREPARING', at: at(45), readyAt: at(45 + prep) },
+    { status: 'OUT_FOR_DELIVERY', at: at(75 + prep) },
+    { status: 'DELIVERED', at: at(eta) },
+  ]
 }
 function representOrder(row: OrderRow, now: Date) {
+  const preparation = row.schedule.find(entry => entry.status === 'PREPARING')
+  const dispatchAt = row.schedule.find(entry => entry.status === 'OUT_FOR_DELIVERY')!.at
+  const readyAt = preparation?.readyAt ?? dispatchAt
+  const reachedAt = (row.status === 'CANCELLED' ? row.status_at : now).getTime()
   return {
     id: row.id, status: row.status, createdAt: row.created_at.toISOString(), statusAt: row.status_at.toISOString(),
     arrivalAt: row.status === 'CANCELLED' ? null : row.arrival_at.toISOString(),
+    tracking: { preparationStartsAt: preparation?.at ?? null, readyAt, dispatchAt, speed: row.schedule[0]?.speed ?? null },
+    milestones: [
+      { kind: 'PREPARATION_COMPLETE' as const, at: readyAt },
+      { kind: 'OUT_FOR_DELIVERY' as const, at: dispatchAt },
+    ].filter(milestone => Date.parse(milestone.at) <= reachedAt),
     timeline: [
-      ...row.schedule.filter(entry => Date.parse(entry.at) <= (row.status === 'CANCELLED' ? row.status_at : now).getTime()),
+      ...row.schedule.filter(entry => Date.parse(entry.at) <= reachedAt).map(({ status, at }) => ({ status, at })),
       ...(row.status === 'CANCELLED' ? [{ status: 'CANCELLED' as const, at: row.status_at.toISOString() }] : []),
     ],
     cart: row.snapshot, simulated: true as const,
@@ -166,7 +182,7 @@ export class Commerce {
     readonly db: Database,
     readonly now = () => new Date(),
     readonly confirmationSeconds = 300,
-    readonly simulationSpeed = 60,
+    readonly simulationSpeed = 1,
   ) {}
   async cart(id: string) {
     return this.db.transaction(async sql => {
@@ -292,7 +308,7 @@ export class Commerce {
           !challenge || challenge !== confirmation.high_value_challenge)) {
         throw new Problem('HIGH_VALUE_ACK_REQUIRED', 'Start and explicitly confirm the separate high-value approval.', 409)
       }
-      const schedule = createSchedule(now, cart.etaMinutes!, this.simulationSpeed)
+      const schedule = createSchedule(now, cart, this.simulationSpeed)
       const [order] = await sql.query<OrderRow>(`INSERT INTO orders
         (id,user_id,confirmation_id,snapshot,address,status,created_at,status_at,arrival_at,schedule)
         VALUES ($1,$2,$3,$4,$5,'PLACED',$6,$6,$7,$8) RETURNING *`, [

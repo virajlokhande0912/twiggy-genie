@@ -9,21 +9,20 @@ type Dish = { id: string; name: string; pricePaise: number }
 type ListedGroup = { id: string; restaurant: string; placed: boolean }
 const message = (error: unknown) => error instanceof Error ? error.message : 'Please try again.'
 
-export function GroupPage({ id, invite, open, explore, review, share }: {
+export function GroupPage({ id, invite, open, explore, review, share, onShare }: {
   id?: string; invite?: string; open: (id: string) => void; explore: () => void; review: (cart: Cart) => void;
-  share: string
+  share: string; onShare: (id: string, url: string) => void
 }) {
   const [group, setGroup] = useState<Group>()
   const [list, setList] = useState<ListedGroup[]>([])
   const [menu, setMenu] = useState<Dish[]>([])
   const [page, setPage] = useState(1)
   const [more, setMore] = useState(false)
-  const [link, setLink] = useState('')
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
-    setError(''); setGroup(undefined); setPage(1); setLink(''); setCopied(false)
+    setError(''); setGroup(undefined); setPage(1); setCopied(false)
     let active = true
     void api<ListedGroup[]>('/api/groups').then(value => { if (active) setList(value) }).catch(problem => { if (active) setError(message(problem)) })
     if (!id) return () => { active = false }
@@ -36,33 +35,37 @@ export function GroupPage({ id, invite, open, explore, review, share }: {
     void load()
     const timer = setInterval(() => void load(), 3500)
     return () => { active = false; clearInterval(timer) }
-  }, [id])
-  const venue = group?.restaurant.id
+  }, [id, invite])
+  const menuVersion = group?.version
   useEffect(() => {
-    if (!venue) { setMenu([]); return }
+    if (!id || menuVersion === undefined) { setMenu([]); return }
     let active = true
-    void api<{ matches: Dish[]; total: number }>('/api/restaurants/' + venue + '/menu?openOnly=true&limit=12&page=' + page)
+    void api<{ matches: Dish[]; total: number }>('/api/groups/' + id + '/menu?page=' + page)
       .then(result => {
         if (active) { setMenu(result.matches); setMore(page * 12 < result.total) }
       }).catch(problem => { if (active) setError(message(problem)) })
     return () => { active = false }
-  }, [venue, page])
+  }, [id, menuVersion, page])
   async function action(work: () => Promise<void>) {
     setBusy(true); setError('')
     try { await work() } catch (problem) { setError(message(problem)) }
     finally { setBusy(false) }
   }
-  const update = (dishId: string, quantity: number) => {
+  const update = (dishId: string, delta: number) => {
     if (!group) return
-    void action(async () => setGroup(await api('/api/groups/' + group.id, 'PATCH', { dishId, quantity, version: group.version })))
+    void action(async () => {
+      const result = await api<Group>('/api/groups/' + group.id, 'PATCH', { dishId, delta })
+      setGroup(current => !current || (current.id === result.id && current.version <= result.version) ? result : current)
+    })
   }
-  const shared = link || share
+  const shared = share
   return <section className="content-page group-page">
     <h1>Group orders</h1>
     {error && <p role="alert" className="error">{error}</p>}
-    {invite && <div className="group-card"><h2>Join a group order</h2><p>Use your own account to add food. The host reviews and confirms the order.</p>
-      <button className="primary" disabled={busy} onClick={() => void action(async () => open((await api<{ id: string }>('/api/groups/join', 'POST', { invite })).id))}>Join group</button></div>}
-    {!group && !invite && <div className="group-card">
+    {invite !== undefined && <div className="group-card"><h2>Join a group order</h2><p>Use your own account to add food. The host reviews and confirms the order.</p>
+      {!/^[\w-]{32}$/.test(invite) ? <p role="alert">This invitation is invalid. Ask the group host for a fresh link.</p> :
+      <button className="primary" disabled={busy} onClick={() => void action(async () => open((await api<{ id: string }>('/api/groups/join', 'POST', { invite })).id))}>Join group</button>}</div>}
+    {!group && invite === undefined && <div className="group-card">
       {id && !error ? <p role="status">Loading group…</p> : <p>Start a group from an open restaurant’s menu in Explore.</p>}
       <button className="secondary" onClick={explore}>Choose a restaurant</button>
     </div>}
@@ -71,25 +74,30 @@ export function GroupPage({ id, invite, open, explore, review, share }: {
         <h2>{group.restaurant.name}</h2><p>{group.members} {group.members === 1 ? 'member' : 'members'} · {group.status === 'reviewing' ? 'Host reviewing' : group.status === 'placed' ? 'Order placed' : 'Open for additions'}</p>
         {group.host && group.status === 'open' && <button className="secondary" disabled={busy} onClick={() => void action(async () => {
           const result = await api<{ invite: string }>('/api/groups/' + group.id + '/invite', 'POST', {})
-          setLink(location.origin + '/#join/' + result.invite); setCopied(false)
+          onShare(group.id, location.origin + '/#join/' + result.invite); setCopied(false)
         })}>{shared ? 'Replace invite link' : 'Create invite link'}</button>}
         {group.host && shared && group.status === 'open' && <div className="invite"><label>Invite link<input readOnly value={shared} onFocus={event => event.target.select()} /></label>
           <button className="secondary" onClick={() => void navigator.clipboard.writeText(shared).then(() => setCopied(true)).catch(() => setError('Select and copy the link.'))}>{copied ? 'Copied' : 'Copy link'}</button></div>}
         <h3>Shared cart</h3>
         {!group.items.length && <p>The group cart is empty.</p>}
         {group.items.map(item => <div className="group-line" key={item.id}><span>{item.quantity} × {item.name}{item.mine ? ' · yours: ' + item.mine : ''}</span><b>{rupees(item.quantity * item.pricePaise)}</b>
-          {item.mine > 0 && group.status === 'open' && <button className="secondary" disabled={busy} onClick={() => update(item.id, item.mine - 1)} aria-label={'Remove one ' + item.name}>−</button>}</div>)}
+          {item.mine > 0 && group.status === 'open' && <button className="secondary" disabled={busy} onClick={() => update(item.id, -1)} aria-label={'Remove one ' + item.name}>−</button>}</div>)}
         <p><b>Total {rupees(group.totalPaise)}</b></p>
         {group.host && group.status === 'open' && <button className="primary" disabled={busy || !group.items.length} onClick={() => void action(async () => {
           review(await api('/api/groups/' + group.id + '/review', 'POST', { version: group.version }))
           setGroup(await api('/api/groups/' + group.id))
         })}>Review group order</button>}
-        {group.host && group.status === 'reviewing' && <p>Continue in your checkout cart. Clear that review to reopen group editing.</p>}
+        {group.host && group.status === 'reviewing' && <><button className="primary" disabled={busy} onClick={() => void action(async () => {
+          const cart = await api<Cart>('/api/cart')
+          if (cart.groupId !== group.id) throw new Error('This group no longer has an active review.')
+          review(cart)
+        })}>Continue group checkout</button><p>Clear the checkout cart to reopen group editing.</p></>}
       </div>
       {group.status === 'open' && <div className="group-card">
         <h3>Add from the menu</h3>{!menu.length && <p>No open menu items match your profile.</p>}
         {menu.map(dish => <div className="group-line" key={dish.id}><span>{dish.name}</span><b>{rupees(dish.pricePaise)}</b>
-          <button className="secondary" disabled={busy} aria-label={'Add ' + dish.name + ' to group'} onClick={() => update(dish.id, (group.items.find(item => item.id === dish.id)?.mine ?? 0) + 1)}>Add</button></div>)}
+          <button className="secondary" disabled={busy || (group.items.find(item => item.id === dish.id)?.quantity ?? 0) >= 20}
+            aria-label={'Add ' + dish.name + ' to group'} onClick={() => update(dish.id, 1)}>Add</button></div>)}
         {(more || page > 1) && <div className="pagination"><button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page}</span><button disabled={!more} onClick={() => setPage(page + 1)}>Next</button></div>}
       </div>}
     </>}

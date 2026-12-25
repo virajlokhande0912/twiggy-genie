@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { getProfile } from './auth.js'
-import { dishCard, restaurantById, restaurantCard } from './catalogue.js'
+import { dishCard, menu, restaurantById, restaurantCard } from './catalogue.js'
 import type { Database, Sql } from './db.js'
-import { Problem, type CartLine, type Dish, type Profile } from './domain.js'
-import { dishProblem, effective, isOpen } from './safety.js'
+import { Problem, type CartLine, type Constraints, type Dish, type Profile } from './domain.js'
+import { dishProblem, effective, isOpen, mergeConstraints } from './safety.js'
 
 type Group = { id: string; host_id: string; restaurant_id: string; invite_expires_at: Date; staged_at: Date | null; placed_at: Date | null; version: number }
 type Member = { user_id: string; items: CartLine[] }
@@ -23,9 +23,9 @@ export async function memberGroup(sql: Sql, groupId: string, userId: string, loc
   if (!group) throw missing()
   return group
 }
-export async function validateGroup(sql: Sql, group: Group, now: Date, lockProfiles = false) {
+export async function validateGroup(sql: Sql, group: Group, now: Date, lockProfiles = false, allowClosed = false) {
   const venue = await restaurantById(sql, group.restaurant_id)
-  if (!isOpen(venue, now)) throw new Problem('RESTAURANT_CLOSED', 'The group restaurant is closed.', 409)
+  if (!allowClosed && !isOpen(venue, now)) throw new Problem('RESTAURANT_CLOSED', 'The group restaurant is closed.', 409)
   const members = await sql.query<Member>('SELECT user_id,items FROM order_group_members WHERE group_id=$1 ORDER BY user_id', [group.id])
   const profiles = new Map<string, Profile>()
   for (const member of members) {
@@ -80,15 +80,18 @@ export class Groups {
   }
   async join(userId: string, invite: string) {
     return this.db.transaction(async sql => {
-      const [group] = await sql.query<Group>('SELECT * FROM order_groups WHERE invite_digest=$1 AND invite_expires_at>now() FOR UPDATE', [hash(invite)])
-      if (!group) throw missing()
+      const [group] = await sql.query<Group & { expired: boolean }>(
+        'SELECT *,invite_expires_at<=now() AS expired FROM order_groups WHERE invite_digest=$1 FOR UPDATE', [hash(invite)],
+      )
+      if (!group) throw new Problem('INVALID_INVITE', 'This invitation is invalid. Ask the group host for a fresh link.', 404)
+      if (group.expired) throw new Problem('EXPIRED_INVITE', 'This invitation has expired. Ask the group host for a fresh link.', 410)
       const existing = await sql.query('SELECT 1 FROM order_group_members WHERE group_id=$1 AND user_id=$2', [group.id,userId])
       if (existing.length) return { id: group.id }
       editable(group)
       const [capacity] = await sql.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM order_group_members WHERE group_id=$1', [group.id])
       if (capacity.count >= 15) throw new Problem('GROUP_FULL', 'This group already has 15 members.', 409)
       await sql.query('INSERT INTO order_group_members(group_id,user_id) VALUES($1,$2)', [group.id,userId])
-      await validateGroup(sql, group, this.now())
+      await validateGroup(sql, group, this.now(), false, true)
       await sql.query('UPDATE order_groups SET version=version+1 WHERE id=$1', [group.id])
       return { id: group.id }
     })
@@ -112,16 +115,36 @@ export class Groups {
         status: group.placed_at ? 'placed' : group.staged_at ? 'reviewing' : 'open' }
     })
   }
-  async change(userId: string, groupId: string, dishId: string, quantity: number, version: number) {
+  async menu(userId: string, groupId: string, page: number) {
+    return this.db.transaction(async sql => {
+      const group = await memberGroup(sql, groupId, userId, true)
+      const users = await sql.query<{ user_id: string }>('SELECT user_id FROM order_group_members WHERE group_id=$1', [groupId])
+      let constraints: Constraints = {}
+      const viewer = await getProfile(sql, userId)
+      for (const row of users) {
+        const profile = row.user_id === userId ? viewer : await getProfile(sql, row.user_id)
+        constraints = mergeConstraints(constraints, { diet: profile.diet, allergens: profile.allergens })
+      }
+      const owner = group.host_id === userId ? viewer : await getProfile(sql, group.host_id)
+      const budget = Math.min(viewer.budget_paise ?? Infinity, owner.budget_paise ?? Infinity)
+      return menu(sql, { ...viewer, city: owner.city, lat: owner.lat, lng: owner.lng }, group.restaurant_id, {
+        ...constraints, ...(Number.isFinite(budget) ? { budget: budget / 100 } : {}), openOnly: true, limit: 12, page,
+      }, this.now())
+    })
+  }
+  async change(userId: string, groupId: string, dishId: string, change: { quantity: number; version: number } | { delta: number }) {
     await this.db.transaction(async sql => {
       const group = await memberGroup(sql, groupId, userId, true)
       editable(group)
-      if (version !== group.version) throw new Problem('STALE_GROUP', 'The shared cart changed. Refresh before editing it.', 409)
+      if ('version' in change && change.version !== group.version) throw new Problem('STALE_GROUP', 'The shared cart changed. Refresh before editing it.', 409)
       const [member] = await sql.query<Member>('SELECT items FROM order_group_members WHERE group_id=$1 AND user_id=$2', [groupId,userId])
+      const previous = member.items.find(line => line.dishId === dishId)?.quantity ?? 0
+      const quantity = 'delta' in change ? previous + change.delta : change.quantity
+      if (quantity < 0 || quantity > 20) throw new Problem('QUANTITY_LIMIT', 'Choose between zero and 20 servings from your contribution.', 409)
       const items = member.items.filter(line => line.dishId !== dishId)
       if (quantity) items.push({ dishId, quantity })
       await sql.query('UPDATE order_group_members SET items=$3 WHERE group_id=$1 AND user_id=$2', [groupId,userId,JSON.stringify(items)])
-      if (quantity) await validateGroup(sql, group, this.now())
+      if (quantity > previous) await validateGroup(sql, group, this.now())
       await sql.query('UPDATE order_groups SET version=version+1 WHERE id=$1', [groupId])
     })
     return this.view(userId, groupId)

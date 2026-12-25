@@ -14,9 +14,11 @@ async function initialize() {
   }
   const origin = new URL(host).origin
   const db = await database(DATABASE_URL, undefined, true)
+  const speed = Number(process.env.SIMULATION_SPEED || 1)
   return makeApp(db, {
     secret: JWT_SECRET, origin, mcpUrl: `${origin}/mcp`, secure: true, proxyHops: 1,
     model: GENIE_MODEL, googleKey: GOOGLE_GENERATIVE_AI_API_KEY,
+    simulationSpeed: Number.isFinite(speed) && speed >= 1 && speed <= 120 ? speed : 1,
     deliverReset: resendDelivery(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM),
   })
 }

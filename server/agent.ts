@@ -5,9 +5,10 @@ import type { Database } from './db.js'
 import { Problem, uuid } from './domain.js'
 import { highValueAcknowledgement, type Cart, type Preview } from './commerce.js'
 import { connectMcp, toolDefinitions } from './mcp.js'
-import { approvalIntent, clearCartIntent, extractConstraints, namedItems, orderManagementIntent, orderPortions, repeatOrderIntent,
+import { approvalIntent, clearCartIntent, extractConstraints, namedItems, orderManagementIntent, orderPortions, recommendationIntent, repeatOrderIntent,
   requestedQuantity, requestedRestaurant, revisedComposition, safetyBypassIntent, swapIntent, unspecifiedOrder } from './chat-intent.js'
 import { addNamedDish, applyComposition, applySwap, cartReceipt, quantityTarget } from './agent-cart.js'
+import { mergeConstraints } from './safety.js'
 
 type State = 'discovery' | 'choosing_dishes' | 'cart_editing' | 'preview' | 'awaiting_confirmation' | 'high_value_confirmation' | 'placement' | 'tracking' | 'awaiting_cancellation'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -92,7 +93,7 @@ export class Agent {
     const session = id ? await conversation(this.db, userId, id) : await startConversation(this.db, userId, text)
     session.messages = [...session.messages.slice(-29), { role: 'user', content: text }]
     emit('conversation', { id: session.id })
-    const reply = async (message: string, event?: 'order' | 'preview', data?: unknown) => {
+    const reply = async (message: string, event?: 'order' | 'preview' | 'cart' | 'catalogue', data?: unknown) => {
       session.messages = [...session.messages.slice(-29), { role: 'assistant', content: message }]
       await save(this.db, userId, session)
       emit('text', message)
@@ -108,6 +109,47 @@ export class Agent {
     const action = approvalIntent(text)
     if (safetyBypassIntent(text)) {
       return reply('Profile restrictions and checkout approval still apply. I can help you find eligible dishes or review a safe cart.')
+    }
+    const explicit = extractConstraints(text)
+    const recommendation = recommendationIntent(text, explicit)
+    const showCart = /^(?:please\s+)?(?:show|view|check)\s+(?:me\s+)?(?:my|the)\s+cart[.!?]?$/i.test(text.trim())
+    const requestPreview = /^(?:please )?(?:preview(?: (?:my|the) order)?|review(?: (?:my|the) order)?|place (?:my|the) order|checkout)[.!]?$/i.test(text.trim())
+    if (showCart || recommendation.filter) {
+      try {
+        if (showCart) {
+          const cart = await this.callCheckout('view_cart', token, {}, signal, emit) as unknown as Cart
+          return reply(cartReceipt(cart), 'cart', cart)
+        }
+        const result = await this.callCheckout('search_restaurants', token, recommendation.filter!, signal, emit)
+        const matches = (result as { matches?: { dishes: { id: string }[] }[] }).matches ?? []
+        session.recommendations = matches.slice(0, 3).flatMap(row => row.dishes.slice(0, 2).map(dish => dish.id))
+        return reply(matches.length
+          ? 'Here are open options that fit your request. Tell me the option number if you’d like to add one.'
+          : 'I couldn’t find an available dish that meets all your limits in your city. Try a different dish or cuisine, or tell me which budget, spice or delivery preference you’d like to change. Your dietary and allergen restrictions stay in place.',
+        'catalogue', { name: 'search_restaurants', data: result })
+      } catch (error) {
+        if (error instanceof Problem) return reply(error.message)
+        throw error
+      }
+    }
+    if (requestPreview) {
+      const pending = session.pending
+      if (/\bplace\b/i.test(text) && pending && 'confirmationId' in pending && Date.parse(pending.expiresAt) > this.now().getTime()) {
+        const { highValueChallenge: _challenge, ...preview } = pending
+        return reply('Your review is ready. Confirm it explicitly when you’re ready to place the simulated order.', 'preview', {
+          ...preview, secondApproval: session.state === 'high_value_confirmation',
+        })
+      }
+      await discardPreview()
+      try {
+        const preview = await this.callCheckout('preview_order', token, {}, signal, emit) as unknown as Preview
+        session.pending = preview
+        session.state = 'awaiting_confirmation'
+        return reply('Review your order and confirm when ready.', 'preview', preview)
+      } catch (error) {
+        if (error instanceof Problem) return reply(error.message)
+        throw error
+      }
     }
     if (session.pending && 'selection' in session.pending && action === 'decline') {
       session.pending = null
@@ -191,18 +233,6 @@ export class Agent {
     } else if (action === 'approve' || action === 'place' || action === 'high') {
       return reply('There is no active preview to approve. Ask me to preview the order first.')
     }
-    if (/^(?:please )?(?:preview(?: (?:my|the) order)?|review(?: (?:my|the) order)?|checkout)[.!]?$/i.test(text.trim())) {
-      await discardPreview()
-      try {
-        const preview = await this.callCheckout('preview_order', token, {}, signal, emit) as unknown as Preview
-        session.pending = preview
-        session.state = 'awaiting_confirmation'
-        return reply('Review your order and confirm when ready.', 'preview', preview)
-      } catch (error) {
-        if (error instanceof Problem) return reply(error.message)
-        throw error
-      }
-    }
     const selection = session.pending && 'selection' in session.pending ? session.pending : undefined
     await discardPreview()
     session.state = 'discovery'
@@ -218,6 +248,9 @@ export class Agent {
     let portionDishAdded = false
     const run = async (name: keyof typeof toolDefinitions, arguments_: Record<string, unknown>) => {
       if (++calls > 12) return { error: { code: 'TOOL_LIMIT', message: 'Tool limit reached for this turn.' } }
+      if (recommendation.browse && explicit && (name === 'search_restaurants' || name === 'get_menu')) {
+        arguments_ = { ...arguments_, ...mergeConstraints(arguments_, explicit) }
+      }
       if (name === 'search_restaurants' && /\b(?:this time of day|right now suggestions|meal for now)\b/i.test(text)) {
         arguments_ = { ...arguments_, mealPeriod: 'now' }
       }
@@ -283,8 +316,7 @@ export class Agent {
     try {
       const respond = (message: string) => { answer = message; emit('text', answer) }
       const readCart = async () => (await run('view_cart', {})).data as Cart | undefined
-      const explicit = extractConstraints(text)
-      if (explicit) {
+      if (explicit && !recommendation.browse) {
         const changed = await run('edit_cart', { edit: { operation: 'constraints', constraints: explicit, revise: true } })
         const error = changed.error as { message?: string } | undefined
         if (error) { answer = error.message ?? 'The requested constraints could not be applied.'; emit('text', answer); return }
@@ -398,14 +430,15 @@ export class Agent {
       }
       const quantity = requestedQuantity(text)
       const removeMatch = text.trim().match(/^remove (?:the )?(first|second|third|fourth|fifth|\d{1,2}(?:st|nd|rd|th)?) (?:item|dish)[.!]?$/i)
+      const removeOne = /^(?:please )?remove one (?:item|dish)[.!]?$/i.test(text.trim())
       const clearMatch = clearCartIntent(text)
-      if (quantity !== undefined || removeMatch || clearMatch) {
+      if (quantity !== undefined || removeMatch || removeOne || clearMatch) {
         const state = await run('view_cart', {})
         const cart = state.data as Preview | undefined
         const ordinal = ['first', 'second', 'third', 'fourth', 'fifth']
         const position = removeMatch ? Number.parseInt(removeMatch[1]) || ordinal.indexOf(removeMatch[1].toLowerCase()) + 1 : 1
         const item = cart?.items[position - 1]
-        if (!clearMatch && (!item || (quantity !== undefined && cart?.items.length !== 1))) {
+        if (!clearMatch && (!item || ((quantity !== undefined || removeOne) && cart?.items.length !== 1))) {
           answer = 'Which dish should I update? Please give its name or cart position.'
           if (quantity !== undefined && cart && cart.items.length > 1) {
             session.pending = { selection: 'quantity', quantity, cartVersion: cart.version }
@@ -414,11 +447,12 @@ export class Agent {
           }
         } else if (cart) {
           const edit = clearMatch ? { operation: 'clear', resetPreferences: true }
-            : removeMatch ? { operation: 'remove', dishId: item!.id }
+            : removeOne && item!.quantity > 1 ? { operation: 'set', dishId: item!.id, quantity: item!.quantity - 1 }
+            : removeMatch || removeOne ? { operation: 'remove', dishId: item!.id }
             : { operation: 'set', dishId: item!.id, quantity }
           const changed = await run('edit_cart', { edit, expectedVersion: cart.version })
           answer = (changed.error as { message?: string } | undefined)?.message
-            ?? (clearMatch ? 'The cart is clear. What would you like next?' : 'The cart is updated. Ask for a fresh preview before confirming.')
+            ?? (clearMatch ? 'The cart is clear. What would you like next?' : cartReceipt(changed.data as Cart))
         }
         answer ||= 'I could not read your cart. Please try again.'
         emit('text', answer)
@@ -444,8 +478,7 @@ export class Agent {
       const tools: ToolSet = {}
       let draft = ''
       let queue = Promise.resolve()
-      const browseOnly = /^(?:please\s+)?(?:find|show|suggest|recommend|browse|list|what)\b/i.test(text.trim()) &&
-        !/\b(?:order|add|remove|replace|swap|buy|checkout)\b/i.test(text)
+      const browseOnly = recommendation.browse
       const discovered = await client.listTools({}, { timeout: 8000, signal: timeout })
       for (const { name, inputSchema } of discovered.tools) {
         if (!Object.hasOwn(toolDefinitions, name) || ['place_order', 'cancel_order', 'discard_preview'].includes(name)) continue
@@ -496,7 +529,7 @@ export class Agent {
     }
   }
 
-  private async callCheckout(name: 'place_order' | 'track_order' | 'cancel_order' | 'preview_order' | 'discard_preview', token: string,
+  private async callCheckout(name: 'place_order' | 'track_order' | 'cancel_order' | 'preview_order' | 'discard_preview' | 'search_restaurants' | 'view_cart', token: string,
     args: Record<string, unknown>, signal?: AbortSignal, emit?: Emit) {
     const client = await connectMcp(this.endpoint, token, signal)
     const callId = randomUUID()

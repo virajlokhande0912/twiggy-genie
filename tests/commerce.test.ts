@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
@@ -11,7 +11,7 @@ import { importDataset, readDataset } from '../server/dataset.js'
 import { dishProblem, effective, indianMealPeriod, isOpen, normalizeAllergens, travelMinutes } from '../server/safety.js'
 import type { Dish, Profile } from '../server/domain.js'
 import { connectMcp } from '../server/mcp.js'
-import { highValueAcknowledgement } from '../server/commerce.js'
+import { Commerce, highValueAcknowledgement } from '../server/commerce.js'
 import { acquireTurn } from '../server/coordination.js'
 import { cityWeather } from '../server/weather.js'
 import { approvalIntent, extractConstraints, orderPortions } from '../server/chat-intent.js'
@@ -40,8 +40,13 @@ beforeAll(async () => {
   await once(server, 'listening')
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   server.on('request', makeApp(db, { origin: 'http://localhost', mcpUrl: base + '/mcp', secret: randomBytes(32), now: () => now,
+    simulationSpeed: 60,
     deliverReset: async (email, link) => { resetMail.set(email, link) } }))
 }, 60_000)
+beforeEach(async () => {
+  // An isolated fixture's previous scenario should not consume the next customer's IP quota.
+  await db.query('DELETE FROM request_windows')
+})
 afterAll(async () => {
   if (server) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   await db?.close()
@@ -393,6 +398,80 @@ describe('competition evaluator contract over Streamable HTTP', () => {
 })
 
 describe('customer experience regressions', () => {
+  it('permanently deletes only the owner’s chat and expires its pending review', async () => {
+    const token = await user()
+    const other = await user()
+    await add(token)
+    const response = await chat(token, 'Place my order.')
+    const path = '/api/conversations/' + response.conversation.id
+    expect((await request(path, 'DELETE', undefined, other)).status).toBe(404)
+    expect((await request(path, 'GET', undefined, token)).status).toBe(200)
+    expect((await request(path, 'DELETE', undefined, token)).status).toBe(204)
+    expect((await request(path, 'GET', undefined, token)).status).toBe(404)
+    expect((await request('/api/conversations', 'GET', undefined, token)).data).toEqual([])
+    expect((await place(token, response.preview.confirmationId)).data.error.code).toBe('CONFIRMATION_EXPIRED')
+    expect((await request('/api/cart', 'GET', undefined, token)).data.items).toHaveLength(1)
+  })
+
+  it('uses dataset preparation and distance with durable, separate readiness and dispatch', async () => {
+    const token = await user()
+    const { id } = (await request('/api/profile', 'GET', undefined, token)).data
+    const cart = (await add(token)).data
+    let clock = midday
+    const service = new Commerce(db, () => clock)
+    const preview = await service.preview(id)
+    const placed = await service.place(id, preview.confirmationId)
+    if (!('tracking' in placed)) throw Error('Expected a placed order')
+    const { preparationStartsAt, readyAt, dispatchAt } = placed.tracking
+    expect(Date.parse(placed.arrivalAt!) - midday.getTime()).toBe(cart.etaMinutes * 60_000)
+    expect(Date.parse(readyAt) - Date.parse(preparationStartsAt!)).toBe(cart.items[0].prepMinutes * 60_000)
+    expect(placed.timeline.map(entry => entry.status)).toEqual(['PLACED'])
+    clock = new Date(Date.parse(preparationStartsAt!) - 1000)
+    expect((await service.order(id, placed.id)).status).toBe('ACCEPTED')
+    clock = new Date(readyAt)
+    const resumed = new Commerce(db, () => clock, 300, 120)
+    const prepared = await resumed.order(id, placed.id)
+    expect(prepared.status).toBe('PREPARING')
+    expect(prepared.milestones.map(x => x.kind)).toEqual(['PREPARATION_COMPLETE'])
+    clock = new Date(dispatchAt)
+    expect((await resumed.order(id, placed.id)).milestones.map(x => x.kind)).toEqual(['PREPARATION_COMPLETE', 'OUT_FOR_DELIVERY'])
+    clock = new Date(placed.arrivalAt!)
+    expect((await resumed.order(id, placed.id)).timeline.map(x => x.status)).toEqual(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'])
+  })
+
+  it('handles customer recommendations and exact checkout phrases without a model or silent cart changes', async () => {
+    const token = await user({ budget: 1200, allergens: ['peanut'] })
+    for (const [text, check] of [
+      ['Find something spicy under ₹300.', (dish: any) => dish.spice >= 3 && dish.pricePaise <= 30000],
+      ['Suggest something tasty for lunch.', (_dish: any) => true],
+      ['Find vegetarian food without peanuts.', (dish: any) => dish.diet === 'veg'],
+      ['Get me Jain food within 30 minutes.', (dish: any) => dish.jain && dish.etaMinutes <= 30],
+      ['Suggest something less spicy.', (dish: any) => dish.spice <= 2],
+    ] as const) {
+      const result = await chat(token, text)
+      expect(result.trace).toEqual(['search_restaurants'])
+      const matches = result.catalogue.data.matches
+      if (text.startsWith('Find something spicy')) expect(matches.length).toBeGreaterThan(0)
+      if (!matches.length) expect(result.text).toContain('meets all your limits')
+      for (const venue of matches) {
+        expect(venue.open).toBe(true)
+        expect(venue.dishes.every((dish: any) => !dish.allergens.includes('peanut') && check(dish))).toBe(true)
+      }
+    }
+    expect((await request('/api/cart', 'GET', undefined, token)).data.items).toEqual([])
+    await chat(token, 'Add one Mysore Masala Dosa from Chaat Hub 1 to my cart.')
+    await chat(token, 'Make it two.')
+    const removed = await chat(token, 'Remove one item.')
+    expect(removed.cart.items[0].quantity).toBe(1)
+    const cheaper = await chat(token, 'Replace this dish with something cheaper.')
+    expect(cheaper.cart.totalPaise).toBeLessThan(removed.cart.totalPaise)
+    expect((await chat(token, 'Show my cart.')).trace).toEqual(['view_cart'])
+    const review = await chat(token, 'Place my order.')
+    expect(review.preview).toBeTruthy()
+    expect((await request('/api/orders', 'GET', undefined, token)).data).toEqual([])
+    expect((await chat(token, 'Yes, confirm my order.', review.conversation.id)).order.status).toBe('PLACED')
+    expect((await chat(token, 'Track my latest order.')).trace).toEqual(['track_order'])
+  })
   it('uses a current weather observation and degrades when the weather provider is unavailable', async () => {
     const rainy = await cityWeather(db, 'Chennai', async () => Response.json({
       current: { time: new Date().toISOString().slice(0, 16), temperature_2m: 22, weather_code: 61 },
@@ -449,6 +528,13 @@ describe('customer experience regressions', () => {
     const rotated = await request(path + '/invite', 'POST', {}, owner)
     expect((await request('/api/groups/join', 'POST', { invite }, outsider)).status).toBe(404)
     expect((await request('/api/groups/join', 'POST', { invite: rotated.data.invite }, outsider)).data.id).toBe(id)
+    await db.query("UPDATE order_groups SET invite_expires_at=now()-interval '1 minute' WHERE id=$1", [id])
+    expect((await request('/api/groups/join', 'POST', { invite: rotated.data.invite }, outsider)).data.error.code).toBe('EXPIRED_INVITE')
+    expect((await request('/api/groups/join', 'POST', { invite: 'invalid' }, outsider)).data.error.code).toBe('INVALID_INVITE')
+    await cartEdit(guest, { operation: 'constraints', constraints: { maxSpice: 0 } })
+    const groupMenu = await request(path + '/menu', 'GET', undefined, guest)
+    expect(groupMenu.data.total).toBeGreaterThan(0)
+    expect(groupMenu.data.matches.every((dish: { allergens: string[] }) => !dish.allergens.includes('peanut'))).toBe(true)
     const initial = (await request(path, 'GET', undefined, owner)).data
     expect(initial.members).toBe(3)
     const blocked = await request(path, 'PATCH', { dishId: 'D0010', quantity: 1, version: initial.version }, owner)
@@ -458,8 +544,17 @@ describe('customer experience regressions', () => {
     expect(guestAdded.data.totalPaise).toBe(62900)
     expect(guestAdded.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'D0001', mine: 0 }), expect.objectContaining({ id: 'D0007', mine: 1 })]))
     expect((await request('/api/cart', 'GET', undefined, guest)).data.items).toEqual([])
-    expect((await request(path + '/review', 'POST', { version: guestAdded.data.version }, guest)).status).toBe(403)
-    const staged = await request(path + '/review', 'POST', { version: guestAdded.data.version }, owner)
+    const racing = await Promise.all([
+      request(path, 'PATCH', { dishId: 'D0007', delta: 1 }, outsider),
+      request(path, 'PATCH', { dishId: 'D0001', delta: -1 }, owner),
+    ])
+    expect(racing.map(result => result.status)).toEqual([200, 200])
+    const restored = await request(path, 'PATCH', { dishId: 'D0007', delta: -1 }, outsider)
+    const readyGroup = await request(path, 'PATCH', { dishId: 'D0001', delta: 1 }, owner)
+    expect(restored.data.totalPaise).toBe(28600)
+    expect(readyGroup.data.totalPaise).toBe(62900)
+    expect((await request(path + '/review', 'POST', { version: readyGroup.data.version }, guest)).status).toBe(403)
+    const staged = await request(path + '/review', 'POST', { version: readyGroup.data.version }, owner)
     expect(staged.data.groupId).toBe(id)
     expect((await add(owner)).data.error.code).toBe('GROUP_CART_LOCKED')
     const pending = await preview(owner)

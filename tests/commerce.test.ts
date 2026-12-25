@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -398,6 +398,36 @@ describe('competition evaluator contract over Streamable HTTP', () => {
 })
 
 describe('customer experience regressions', () => {
+  it('plans at a closed restaurant, keeps checkout gated, and supports durable and legacy invitations', async () => {
+    const owner = await user()
+    const guest = await user()
+    const other = await user()
+    try {
+      now = new Date('2026-12-23T20:00:00Z')
+      const restaurants = (await request('/api/groups/restaurants', 'GET', undefined, owner)).data
+      expect(restaurants).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'R001', open: false })]))
+      const { status, data } = await request('/api/groups', 'POST', { restaurantId: 'R001' }, owner)
+      expect(status).toBe(201)
+      const group = '/api/groups/' + data.id
+      expect((await request(group + '/invite', 'GET', undefined, owner)).data.invite).toBe(data.invite)
+      expect((await request('/api/groups/join', 'POST', { invite: data.invite.slice(0, -1) + (data.invite.endsWith('A') ? 'B' : 'A') }, other)).status).toBe(404)
+      expect((await request('/api/groups/join', 'POST', { invite: data.invite }, guest)).status).toBe(200)
+      expect((await request(group + '/invite', 'GET', undefined, guest)).status).toBe(403)
+      const menu = await request(group + '/menu', 'GET', undefined, guest)
+      expect(menu.data.matches.length).toBeGreaterThan(0)
+      const added = await request(group, 'PATCH', { dishId: 'D0001', delta: 1 }, guest)
+      expect(added.data.totalPaise).toBe(34300)
+      expect((await request(group + '/review', 'POST', { version: added.data.version }, owner)).data.error.code).toBe('RESTAURANT_CLOSED')
+      expect((await request('/api/cart', 'GET', undefined, owner)).data.items).toEqual([])
+      const legacy = randomBytes(24).toString('base64url')
+      await db.query('UPDATE order_groups SET invite_digest=$2 WHERE id=$1', [data.id, createHash('sha256').update(legacy).digest('hex')])
+      expect((await request('/api/groups/join', 'POST', { invite: legacy }, other)).status).toBe(200)
+      expect((await request(group + '/invite', 'GET', undefined, owner)).data.invite).toHaveLength(64)
+      now = midday
+      const opened = (await request(group, 'GET', undefined, owner)).data
+      expect((await request(group + '/review', 'POST', { version: opened.version }, owner)).status).toBe(200)
+    } finally { now = midday }
+  })
   it('permanently deletes only the owner’s chat and expires its pending review', async () => {
     const token = await user()
     const other = await user()

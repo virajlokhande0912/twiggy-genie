@@ -66,7 +66,7 @@ The MCP endpoint accepts authenticated POST requests and returns JSON over Strea
 
 The normal chat shows customer-friendly progress. Open **MCP guide** after a Genie turn to inspect tool names, outcomes and timings. The guide omits raw arguments and tool results.
 
-Start a group from an open restaurant’s menu in **Explore**, then share its invitation link. Members join with their own accounts and can edit their own contributions. The host opens the shared cart in the existing checkout flow and gives final approval. **Ideas for this time and weather** uses eligible open restaurants, Indian local time and a city-centre weather observation.
+Open **Groups**, choose **New group order**, pick a restaurant in your delivery city, and share the invitation link. Members join with their own accounts and edit their own contributions. A group can plan while the restaurant is closed. The host reviews and gives final approval during opening hours through the existing checkout. The host can retrieve the same invitation after refresh or replace it to revoke the previous link. **Ideas for this time and weather** uses eligible open restaurants, Indian local time and a city-centre weather observation.
 
 New orders use a real-time simulated schedule based on catalogue preparation and estimated travel. The app shows notices for food readiness and dispatch. Use `SIMULATION_SPEED` above 1 only for an accelerated demo. [Chat, group checkout and delivery verification](docs/ORDERING-FOLLOWUP.md)
 

@@ -416,7 +416,6 @@ function App() {
   const tab = section === 'join' ? 'Groups' : tabs.find(item => item.route === section)?.label ?? 'Genie'
   const navigate = (next: string) => { if (readRoute() !== next) location.hash = next; setRoute(next) }
   const setTab = (label: Tab) => navigate(tabs.find(item => item.label === label)!.route)
-  const [groupInvite, setGroupInvite] = useState<{ id: string; url: string }>()
   const [cart, setCart] = useState<Cart | null>(null)
   const [orders, setOrders] = useState<Order[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
@@ -620,7 +619,7 @@ function App() {
       chatRequest.current = null
       setThinking(false); setConversationId(undefined); setMessages([]); setTrace([]); setSuggestions([]); setPrompt('')
       setPreview(null); setCartOpen(false); setMenuOpen(false); setError('')
-      setProfile(null); setCart(null); setOrders([]); setConversations([]); setGroupInvite(undefined)
+      setProfile(null); setCart(null); setOrders([]); setConversations([])
       setDeleteTarget(undefined); removedChats.current.clear()
       history.replaceState(null, '', location.pathname); setRoute('')
     } catch (error) { setError(errorText(error)) }
@@ -702,19 +701,15 @@ function App() {
       {tab === 'Explore' && <Explorer city={profile.city} add={add} busy={busy || thinking} createGroup={async restaurantId => {
         setBusy(true)
         try {
-          const group = await api<{ id: string; invite: string }>('/api/groups', 'POST', { restaurantId })
+          const group = await api<{ id: string }>('/api/groups', 'POST', { restaurantId })
           if (account.current !== profileId) return
-          setGroupInvite({ id: group.id, url: location.origin + '/#join/' + group.invite })
           navigate('groups/' + group.id)
         } catch (problem) { setError(errorText(problem)) }
         finally { setBusy(false) }
       }} />}
-      {tab === 'Groups' && <GroupPage id={section === 'groups' ? parameter : undefined} invite={section === 'join' ? parameter ?? '' : undefined}
-        open={id => { if (account.current === profileId) navigate('groups/' + id) }} explore={() => setTab('Explore')} review={staged => {
+      {tab === 'Groups' && <GroupPage key={route} id={section === 'groups' ? parameter : undefined} invite={section === 'join' ? parameter ?? '' : undefined}
+        open={id => { if (account.current === profileId) navigate('groups/' + id) }} review={staged => {
           if (account.current === profileId) { setCart(staged); void review() }
-        }}
-        share={groupInvite?.id === parameter ? groupInvite.url : ''} onShare={(id, url) => {
-          if (account.current === profileId) setGroupInvite({ id, url })
         }} />}
       {tab === 'Orders' && <Orders orders={orders} selected={parameter} offset={serverOffset} select={id => navigate(id ? 'orders/' + id : 'orders')} cancel={async id => {
         try {

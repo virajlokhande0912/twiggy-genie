@@ -63,7 +63,7 @@ export function makeApp(db: Database, config: Config) {
   if (config.proxyHops) app.set('trust proxy', config.proxyHops)
   const auth = new Auth(db, config.secret)
   const commerce = new Commerce(db, config.now, config.confirmationSeconds, config.simulationSpeed)
-  const groups = new Groups(db, commerce.now)
+  const groups = new Groups(db, commerce.now, config.secret)
   const agent = new Agent(db, config.mcpUrl, config.model, config.googleKey, commerce.now)
   const streams = new Map<string, number>()
   const cookieOptions = { httpOnly: true, secure: Boolean(config.secure), sameSite: 'strict' as const, path: '/' }
@@ -172,11 +172,12 @@ export function makeApp(db: Database, config: Config) {
     res.json({ meal, weather, weatherMatches: [] })
   })
   app.get('/api/groups', async (req, res) => res.json(await groups.list(await user(req))))
+  app.get('/api/groups/restaurants', async (req, res) => res.json(await groups.restaurants(await user(req))))
   app.post('/api/groups', limiter(12, 60_000), async (req, res) =>
     res.status(201).json(await groups.create(await user(req), z.strictObject({ restaurantId }).parse(req.body).restaurantId)))
   app.post('/api/groups/join', limiter(30, 60_000), async (req, res) => {
     const id = await user(req)
-    const input = z.strictObject({ invite: z.string().regex(/^[\w-]{32}$/) }).safeParse(req.body)
+    const input = z.strictObject({ invite: z.string().regex(/^(?:[\w-]{32}|[a-f\d]{32}[\w-]{32})$/) }).safeParse(req.body)
     if (!input.success) throw new Problem('INVALID_INVITE', 'This invitation is invalid. Ask the group host for a fresh link.', 404)
     res.json(await groups.join(id, input.data.invite))
   })
@@ -192,6 +193,8 @@ export function makeApp(db: Database, config: Config) {
   })
   app.post('/api/groups/:id/invite', limiter(20, 60_000), async (req, res) =>
     res.json(await groups.rotate(await user(req), uuid.parse(req.params.id))))
+  app.get('/api/groups/:id/invite', async (req, res) =>
+    res.json(await groups.currentInvite(await user(req), uuid.parse(req.params.id))))
   app.post('/api/groups/:id/review', async (req, res) =>
     res.json(await commerce.stageGroup(await user(req), uuid.parse(req.params.id), z.strictObject({ version: z.number().int().min(0) }).parse(req.body).version)))
   app.get('/api/cart', async (req, res) => res.json(await commerce.cart(await user(req))))

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { devices, test, expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 
 test('sign up, review a live cart and explicitly place a simulated order', async ({ page }, testInfo) => {
@@ -219,30 +219,34 @@ test('assistant Markdown renders safely and MCP diagnostics stay in the guide', 
 })
 
 test('a group invite connects independent browser accounts and keeps approval with the host', async ({ browser, request }, info) => {
-  test.skip(info.project.name !== 'desktop', 'Run the two-account checkout once.')
   const origin = 'http://127.0.0.1:' + (process.env.TWIGGY_TEST_PORT ?? '4183')
+  const device = info.project.name === 'mobile' ? devices['Pixel 7'] : devices['Desktop Chrome']
   async function account() {
     const response = await request.post('/api/eval/token', { data: { city: 'Bengaluru', diet: 'veg', budget: 1000 } })
     const { token } = await response.json()
-    const context = await browser.newContext({ baseURL: origin })
+    const context = await browser.newContext({ ...device, baseURL: origin })
     await context.addCookies([{ name: 'twiggy_session', value: token, url: origin, httpOnly: true }])
     return { token, context, page: await context.newPage() }
   }
   const host = await account()
-  const guestContext = await browser.newContext({ baseURL: origin })
+  const guestContext = await browser.newContext({ ...device, baseURL: origin })
   const guest = { context: guestContext, page: await guestContext.newPage() }
   try {
-    await host.page.goto('/#explore')
-    await host.page.getByRole('combobox', { name: 'Search dishes or restaurants' }).fill('Chaat Hub 1')
-    await host.page.getByRole('button', { name: 'Search', exact: true }).click()
-    await host.page.locator('article.restaurant').filter({ has: host.page.getByRole('heading', { name: 'Chaat Hub 1', exact: true }) })
-      .getByRole('button', { name: 'View menu' }).click()
-    await host.page.getByRole('button', { name: 'Start group order' }).click()
+    await host.page.goto('/')
+    if (info.project.name === 'mobile') await host.page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await host.page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Groups', exact: true }).click()
+    await expect(host.page.getByRole('heading', { name: 'Group orders' })).toBeVisible()
+    await host.page.getByRole('button', { name: 'New group order' }).click()
+    await host.page.getByLabel('Group restaurant').selectOption('R001')
+    await host.page.getByRole('button', { name: 'Create group', exact: true }).click()
     const shared = await host.page.getByLabel('Invite link').inputValue()
+    expect(shared).toContain('/#join/')
     const id = new URL(host.page.url()).hash.split('/').at(-1)
+    await host.page.reload()
+    await expect(host.page.getByLabel('Invite link')).toHaveValue(shared)
     await guest.page.goto(shared)
     await guest.page.getByRole('button', { name: 'New to Twiggy? Create an account' }).click()
-    await guest.page.getByLabel('Email').fill('group-guest@example.com')
+    await guest.page.getByLabel('Email').fill('group-guest-' + info.project.name + '@example.com')
     await guest.page.getByLabel('Password').fill('group-password-1234')
     await guest.page.getByLabel('Name', { exact: true }).fill('Guest')
     await guest.page.getByLabel('City', { exact: true }).selectOption('Bengaluru')
@@ -256,6 +260,7 @@ test('a group invite connects independent browser accounts and keeps approval wi
     await expect(guest.page.getByText('Total ₹686', { exact: true })).toBeVisible()
     await guest.page.getByRole('button', { name: 'Remove one Mysore Masala Dosa', exact: true }).click()
     await expect(guest.page.getByText('Total ₹343', { exact: true })).toBeVisible()
+    await expect(host.page.getByText('Total ₹343', { exact: true })).toBeVisible()
     await expect(guest.page.getByRole('button', { name: 'Review group order' })).toHaveCount(0)
     await host.page.goto('/#groups/' + id)
     await expect(host.page.getByText('Total ₹343', { exact: true })).toBeVisible()

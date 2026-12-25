@@ -25,6 +25,12 @@
 - [x] Bonus Hinglish ordering with the same deterministic constraints
 - [x] Indian local-time meal recommendations using eligible catalogue dishes
 - [ ] Voice end-to-end on a physical microphone and speaker. Browser draft/fallback tests pass
-- [ ] Optional group ordering
+- [x] Authenticated group ordering with rotating invite links and host-only checkout
+- [x] Catalogue-backed weather and mealtime suggestions with graceful weather fallback
+- [x] Browser Back, Forward and refresh for workspace routes
+- [x] Deduplicated in-app delivery notifications and keyboard-accessible catalogue suggestions
+- [ ] Production password reset email delivery. The secure reset flow passes with controlled delivery.
 
 The original post-deployment findings are in the [competition audit](docs/AUDIT.md). The latest protocol, safety and mandatory-requirement checks are in the [evaluator contract audit](docs/COMPETITION-CONTRACT.md).
+
+The later customer experience checks and remaining dependencies are in the [customer experience release report](docs/CUSTOMER-EXPERIENCE.md).

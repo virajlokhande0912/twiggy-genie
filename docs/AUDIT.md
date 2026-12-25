@@ -1,5 +1,7 @@
 # Competition audit
 
+This records the earlier competition audit. Group ordering and weather have since been released. [Current customer experience verification](CUSTOMER-EXPERIENCE.md)
+
 ## Baseline on `7826c88`
 
 - Local tracked files were clean and remote `main` resolved to the same SHA.

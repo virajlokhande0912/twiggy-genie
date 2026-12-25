@@ -25,6 +25,8 @@ flowchart LR
 | Orders | Unique confirmation reference, immutable purchased snapshot, timeline and arrival time |
 | Agent leases and request windows | Cross-instance per-user turn coordination and shared rate limits |
 | Conversations | Owner, message history, version and pending dish selection, checkout or cancellation |
+| Groups and group members | Host, fixed restaurant, invitation digest and expiry, and each member’s contribution |
+| Password resets | One expiring token digest per account |
 
 Registered passwords are protected with bcrypt. JWT issuer, audience, algorithm, expiry, user and session identifiers are verified, followed by a live session lookup. Business endpoints derive ownership from verified credentials. REST, MCP and SSE share authorization and commerce logic. No browser code receives the signed session token.
 
@@ -56,6 +58,10 @@ The model can discover, edit and preview. A deterministic handler reads the curr
 Order creation locks the user and confirmation in a transaction, checks cart version, profile version, address, expiry and the pricing snapshot, revalidates eligibility, consumes the confirmation and clears the cart. A unique order confirmation prevents duplicate placement. High-value checkout first issues a challenge on that same confirmation record. A distinct approval presents the challenge and acknowledgement in a separate request. External clients must obtain real human consent.
 
 Profile restrictions are combined with the cart at validation time. A current user instruction can revise temporary spice, ETA and budget preferences, up to the profile budget. Profile diet and allergens continue to apply through REST and MCP. Agent tools see allowlisted fields and cannot loosen the explicit user revisions or execute destructive checkout actions independently.
+
+Group membership is authenticated. Each member edits their own contributions, and group writes use the shared cart version. Host review stages the group in the host’s empty checkout cart. Preview and placement recheck the group contents and current participant restrictions. The existing confirmation and high-value approval rules apply.
+
+Password recovery emails use an expiring fragment token. The database stores its digest and consumes it while replacing the password and revoking sessions in the same transaction.
 
 The delivery simulator calculates a durable schedule at placement. Tracking and history advance the persisted status to the appropriate state based on elapsed time, including after a restart. The SSE endpoint publishes the authenticated user's cart and order view, sends keepalives, and lets the browser reconnect. Closed or cancelled orders cannot shortcut the cancellation policy.
 

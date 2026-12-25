@@ -397,7 +397,11 @@ describe('customer experience regressions', () => {
     const rainy = await cityWeather(db, 'Chennai', async () => Response.json({
       current: { time: new Date().toISOString().slice(0, 16), temperature_2m: 22, weather_code: 61 },
     }))
-    expect(rainy).toMatchObject({ kind: 'rain', temperature: 22, queries: ['soup', 'tea', 'samosa'] })
+    expect(rainy).toMatchObject({ kind: 'rain', temperature: 22, queries: ['soup', 'sambar', 'khichdi', 'dal'] })
+    const chennai = await user({ city: 'Chennai', allergens: ['groundnut'], budget: 500 })
+    const warming = await request('/api/recommendations?weather=true', 'GET', undefined, chennai)
+    expect(warming.data.weatherMatches.length).toBeGreaterThan(0)
+    expect(warming.data.weatherMatches.every((venue: { open: boolean }) => venue.open)).toBe(true)
     const unavailable = await cityWeather(db, 'Delhi', async () => new Response(null, { status: 503 }))
     expect(unavailable).toBeNull()
     const token = await user({ city: 'Delhi', allergens: ['groundnut'], budget: 500 })

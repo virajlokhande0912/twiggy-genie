@@ -31,8 +31,9 @@ async function load(sql: Sql, city: string, fetchWeather: typeof fetch): Promise
     const temperature = current.temperature_2m
     const code = current.weather_code
     const rainy = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95
-    const kind = rainy ? 'rain' : temperature < 20 ? 'cool' : temperature >= 30 ? 'warm' : 'mild'
-    const queries = kind === 'rain' || kind === 'cool' ? ['soup', 'tea', 'samosa'] : kind === 'warm' ? ['lassi', 'chaas', 'salad'] : []
+    const kind = rainy ? 'rain' : temperature < 20 ? 'cool' : temperature >= 28 ? 'warm' : 'mild'
+    const queries = kind === 'rain' || kind === 'cool' ? ['soup', 'sambar', 'khichdi', 'dal']
+      : kind === 'warm' ? ['lassi', 'chaas', 'salad', 'idli'] : ['idli', 'salad', 'khichdi']
     return { temperature, observedAt: new Date(stamp).toISOString(), kind, queries }
   } catch { return null }
 }

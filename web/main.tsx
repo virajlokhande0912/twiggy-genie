@@ -306,7 +306,8 @@ function Explorer({ city, add, busy, createGroup }: { city: string; add: (dish: 
     }}>{contextBusy ? 'Finding suggestions…' : 'Ideas for this time and weather'}</button>
     {context && <div className="group-card contextual">
       {context.weather ? <p>{Math.round(context.weather.temperature)}°C near {city} city centre · <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a></p> : <p>Weather data is unavailable. These suggestions use local mealtime.</p>}
-      {context.weatherMatches.length > 0 && <><h2>{context.weather?.kind === 'warm' ? 'Something refreshing' : 'Something warming'}</h2>
+      {context.weatherMatches.length > 0 && <><h2>{context.weather?.kind === 'warm' ? 'Lighter options for warm weather'
+        : context.weather?.kind === 'mild' ? 'Light options for mild weather' : 'Something warming'}</h2>
         <RecommendationCards rows={context.weatherMatches} add={add} busy={busy} /></>}
       <h2>Open for {context.meal.mealPeriod}</h2>
       <RecommendationCards rows={context.meal.matches} add={add} busy={busy} />

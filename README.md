@@ -68,6 +68,8 @@ The normal chat shows customer-friendly progress. Open **MCP guide** after a Gen
 
 Start a group from an open restaurant’s menu in **Explore**, then share its invitation link. Members join with their own accounts and can edit their own contributions. The host opens the shared cart in the existing checkout flow and gives final approval. **Ideas for this time and weather** uses eligible open restaurants, Indian local time and a city-centre weather observation.
 
+New orders use a real-time simulated schedule based on catalogue preparation and estimated travel. The app shows notices for food readiness and dispatch. Use `SIMULATION_SPEED` above 1 only for an accelerated demo. [Chat, group checkout and delivery verification](docs/ORDERING-FOLLOWUP.md)
+
 **Forgot password?** on the login page uses Resend. Configure `RESEND_API_KEY` and `PASSWORD_RESET_FROM` as server-only environment variables. The sender must use a verified domain. The app remains usable while recovery email is unconfigured. [Customer experience release report](docs/CUSTOMER-EXPERIENCE.md)
 
 In Genie, use the existing preview button or select **Reply in chat** after reviewing it. “Yes, place my order” approves only the current preview. For a high-value order, use the second button or type “I approve the high-value total.” A decline or revised cart invalidates the previous preview. Say “Track my latest order” or give its ID. Genie asks before cancelling a specific order.

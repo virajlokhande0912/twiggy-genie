@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 
 test('sign up, review a live cart and explicitly place a simulated order', async ({ page }, testInfo) => {
+  test.setTimeout(85_000)
   await page.goto('/')
   await page.getByRole('button', { name: 'New to Twiggy? Create an account' }).click()
   await page.getByLabel('Email').fill(`${testInfo.project.name}@example.com`)
@@ -34,6 +35,16 @@ test('sign up, review a live cart and explicitly place a simulated order', async
   await page.getByRole('button', { name: 'Confirm simulated order' }).click()
   await expect(page.getByRole('heading', { name: 'Orders', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Chaat Hub 1', exact: true })).toBeVisible()
+  const updates = page.getByLabel('Order updates', { exact: true })
+  await expect(updates.getByText('Order placed', { exact: true })).toHaveCount(1)
+  if (testInfo.project.name === 'desktop') {
+    for (const label of ['Restaurant accepted your order', 'Your order is being prepared', 'Your order is out for delivery', 'Your order was delivered']) {
+      await expect(updates.getByText(label, { exact: true })).toHaveCount(1, { timeout: 55_000 })
+    }
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Chaat Hub 1', exact: true })).toBeVisible()
+    await expect(page.getByLabel('Order updates', { exact: true })).toHaveCount(0)
+  }
 })
 
 test('streams a real Genie tool trace and waits for explicit approval', async ({ page, context, request }, testInfo) => {
@@ -58,8 +69,8 @@ test('streams a real Genie tool trace and waits for explicit approval', async ({
   const preparation = requestTrace()
   await page.getByRole('textbox', { name: 'Ask Genie' }).fill('Add one Mysore Masala Dosa from Chaat Hub 1 to my cart, then preview the order.')
   await page.getByRole('button', { name: 'Send message' }).click()
-  await expect(page.getByRole('heading', { name: 'MCP activity' })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('heading', { name: 'Review your order' })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('heading', { name: 'MCP activity' })).toHaveCount(0)
   expect(await (await page.request.get('/api/orders')).json()).toEqual([])
   const preparedTools = completedTools(await (await preparation).text())
   expect(preparedTools).toEqual(expect.arrayContaining(['search_restaurants', 'add_to_cart', 'preview_order']))
@@ -77,38 +88,62 @@ test('streams a real Genie tool trace and waits for explicit approval', async ({
   expect(completedTools(await (await approval).text())).toEqual(['place_order'])
 })
 
-test('voice transcript stays in the draft and unsupported browsers keep text input', async ({ browser, request }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop', 'Run the controlled browser voice contracts once.')
+test('voice keeps cumulative speech once, resumes after a pause, and never submits the draft', async ({ browser, request }, testInfo) => {
   const issued = await request.post('/api/eval/token', {
     data: { city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500 },
   })
   const { token } = await issued.json()
   const origin = `http://127.0.0.1:${process.env.TWIGGY_TEST_PORT ?? '4183'}`
-  for (const supported of [true, false]) {
-    const context = await browser.newContext({ baseURL: origin })
+  for (const mode of ['supported', 'denied', 'unsupported']) {
+    const context = await browser.newContext({ baseURL: origin, isMobile: testInfo.project.name === 'mobile', hasTouch: testInfo.project.name === 'mobile' })
     try {
       await context.addCookies([{ name: 'twiggy_session', value: token, url: origin, httpOnly: true }])
-      await context.addInitScript(hasRecognition => {
+      await context.addInitScript(recognitionMode => {
         class BrowserSpeechFixture {
+          static sessions = 0
+          continuous = false
+          interimResults = false
+          number = 0
           onresult?: (event: unknown) => void
+          onerror?: (event: { error: string }) => void
           onend?: () => void
-          start() { queueMicrotask(() => { this.onresult?.({ results: [[{ transcript: 'Yes, place my order.' }]] }); this.onend?.() }) }
+          start() {
+            if (!this.continuous || !this.interimResults) throw Error('Continuous results expected')
+            this.number = ++BrowserSpeechFixture.sessions
+            queueMicrotask(() => {
+              if (recognitionMode === 'denied') { this.onerror?.({ error: 'not-allowed' }); this.onend?.(); return }
+              const phrases = this.number === 1 ? ['hello'] : this.number === 2 ? ['add one paneer dish'] : ['another request']
+              const update = { results: phrases.map(transcript => [{ transcript }]) }
+              this.onresult?.(update)
+              this.onresult?.(update)
+              if (this.number === 1) setTimeout(() => this.onend?.(), 300)
+            })
+          }
           stop() { this.onend?.() }
           abort() { this.onend?.() }
         }
-        Object.defineProperty(window, 'SpeechRecognition', { value: hasRecognition ? BrowserSpeechFixture : undefined })
+        Object.defineProperty(window, 'SpeechRecognition', { value: recognitionMode === 'unsupported' ? undefined : BrowserSpeechFixture })
         Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined })
-      }, supported)
+      }, mode)
       const page = await context.newPage()
       const sent: string[] = []
       page.on('request', entry => { if (entry.url().endsWith('/api/chat')) sent.push(entry.method()) })
       await page.goto('/')
       await page.getByRole('button', { name: 'Start microphone' }).click()
-      if (supported) {
-        await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toHaveValue('Yes, place my order.')
-        await expect(page.getByText('Review the transcription and send it when ready.')).toBeVisible()
+      if (mode === 'supported') {
+        await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toHaveValue('hello add one paneer dish')
+        await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled()
+        await page.getByRole('button', { name: 'Stop microphone' }).click()
+        await expect(page.getByText('Microphone stopped. Review your draft before sending.')).toBeVisible()
+        await page.getByRole('textbox', { name: 'Ask Genie' }).fill('')
+        await page.getByRole('button', { name: 'Start microphone' }).click()
+        await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toHaveValue('another request')
+        await page.getByRole('button', { name: 'Stop microphone' }).click()
+      } else if (mode === 'unsupported') {
+        await expect(page.getByText('Voice input isn’t supported in this browser.', { exact: false })).toBeVisible()
+        await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toBeEditable()
       } else {
-        await expect(page.getByText('This browser does not support voice input.', { exact: false })).toBeVisible()
+        await expect(page.getByText('Microphone access was denied.', { exact: false })).toBeVisible()
         await expect(page.getByRole('textbox', { name: 'Ask Genie' })).toBeEditable()
       }
       expect(sent).toEqual([])
@@ -117,4 +152,100 @@ test('voice transcript stays in the draft and unsupported browsers keep text inp
       await context.close()
     }
   }
+})
+
+test('browser history restores sections and autocomplete uses real catalogue entries', async ({ page, context, request }, info) => {
+  const token = (await (await request.post('/api/eval/token', { data: { city: 'Bengaluru', diet: 'veg', budget: 600 } })).json()).token
+  await context.addCookies([{ name: 'twiggy_session', value: token, url: 'http://127.0.0.1:' + (process.env.TWIGGY_TEST_PORT ?? '4183') }])
+  await page.goto('/')
+  async function navigate(name: string) {
+    if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name, exact: true }).click()
+  }
+  await navigate('Explore')
+  const input = page.getByRole('combobox', { name: 'Search dishes or restaurants' })
+  await input.fill('pan')
+  const choices = page.getByRole('listbox', { name: 'Catalogue suggestions' })
+  await expect(choices.getByRole('option').first()).toBeVisible()
+  const selected = (await choices.getByRole('option').first().locator('span').textContent())!
+  if (info.project.name === 'mobile') await choices.getByRole('option').first().tap()
+  else { await input.press('ArrowDown'); await input.press('Enter') }
+  await expect(input).toHaveValue(selected)
+  await expect(page.getByText(selected, { exact: true }).last()).toBeVisible()
+  await navigate('Profile')
+  await expect(page.getByRole('heading', { name: 'Delivery preferences' })).toBeVisible()
+  await navigate('MCP guide')
+  await expect(page.getByRole('heading', { name: 'Connect an MCP client' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Delivery preferences' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Explore Bengaluru' })).toBeVisible()
+  await page.goForward()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Delivery preferences' })).toBeVisible()
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('button', { name: 'Forgot password?' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Delivery preferences' })).toHaveCount(0)
+})
+
+test('assistant Markdown renders safely and MCP diagnostics stay in the guide', async ({ page, context, request }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One rendering and trace-isolation contract is sufficient.')
+  const token = (await (await request.post('/api/eval/token', { data: { city: 'Bengaluru', diet: 'veg' } })).json()).token
+  await context.addCookies([{ name: 'twiggy_session', value: token, url: 'http://127.0.0.1:' + (process.env.TWIGGY_TEST_PORT ?? '4183') }])
+  await page.route('**/api/chat', route => route.fulfill({ contentType: 'text/event-stream', body: [
+    ['tool', { callId: 'render-example', name: 'search_restaurants', state: 'completed', ms: 68, keys: ['privateKey'], summary: { secret: 'hidden' } }],
+    ['text', '### Recommendations\n\n1. **Egg Fried Rice** from *Grill Cafe*\n\n- Another option\n\n<img src=x onerror="window.untrusted=true">'],
+    ['done', {}],
+  ].map(([name, data]) => 'event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n').join('') }))
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Ask Genie' }).fill('Show dishes')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByRole('heading', { name: 'Recommendations' })).toBeVisible()
+  await expect(page.locator('.message-markdown ol strong')).toHaveText('Egg Fried Rice')
+  await expect(page.locator('.message-markdown ol em')).toHaveText('Grill Cafe')
+  await expect(page.locator('.message-markdown ul li')).toHaveText('Another option')
+  await expect(page.locator('.message-markdown img')).toHaveCount(0)
+  await expect(page.getByText('search_restaurants', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'MCP guide' }).click()
+  await expect(page.locator('.diagnostics').getByText('search_restaurants', { exact: true })).toBeVisible()
+  await expect(page.getByText('completed · 68 ms')).toBeVisible()
+  await expect(page.getByText('privateKey', { exact: true })).toHaveCount(0)
+})
+
+test('a group invite connects independent browser accounts and keeps approval with the host', async ({ browser, request }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Run the two-account checkout once.')
+  const origin = 'http://127.0.0.1:' + (process.env.TWIGGY_TEST_PORT ?? '4183')
+  async function account() {
+    const response = await request.post('/api/eval/token', { data: { city: 'Bengaluru', diet: 'veg', budget: 1000 } })
+    const { token } = await response.json()
+    const context = await browser.newContext({ baseURL: origin })
+    await context.addCookies([{ name: 'twiggy_session', value: token, url: origin, httpOnly: true }])
+    return { token, context, page: await context.newPage() }
+  }
+  const host = await account()
+  const guest = await account()
+  try {
+    const created = await request.post('/api/groups', { headers: { Authorization: 'Bearer ' + host.token }, data: { restaurantId: 'R001' } })
+    expect(created.status()).toBe(201)
+    const { id, invite } = await created.json()
+    await guest.page.goto('/#join/' + invite)
+    await guest.page.getByRole('button', { name: 'Join group' }).click()
+    await expect(guest.page.getByRole('heading', { name: 'Chaat Hub 1' })).toBeVisible()
+    await guest.page.getByRole('button', { name: 'Add Mysore Masala Dosa to group', exact: true }).click()
+    await expect(guest.page.getByText('Total ₹343', { exact: true })).toBeVisible()
+    await expect(guest.page.getByRole('button', { name: 'Review group order' })).toHaveCount(0)
+    await host.page.goto('/#groups/' + id)
+    await expect(host.page.getByText('Total ₹343', { exact: true })).toBeVisible()
+    await host.page.getByRole('button', { name: 'Review group order' }).click()
+    await expect(host.page.getByRole('dialog')).toBeVisible()
+    expect(await (await host.page.request.get('/api/orders')).json()).toEqual([])
+    await host.page.getByRole('button', { name: 'Confirm simulated order' }).click()
+    await expect(host.page.getByRole('heading', { name: 'Orders', exact: true })).toBeVisible()
+    await host.page.getByRole('button', { name: 'Cancel order' }).click()
+    await expect(host.page.getByLabel('Order updates', { exact: true }).getByText('Order cancelled', { exact: true })).toHaveCount(1)
+    await expect(guest.page.getByText('2 members · Order placed')).toBeVisible()
+    expect(await (await guest.page.request.get('/api/orders')).json()).toEqual([])
+  } finally { await Promise.all([host.context.close(), guest.context.close()]) }
 })

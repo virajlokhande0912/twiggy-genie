@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 interface Recognition {
   lang: string
+  continuous: boolean
+  interimResults: boolean
   onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
   onerror: ((event: { error: string }) => void) | null
   onend: (() => void) | null
@@ -9,91 +11,123 @@ interface Recognition {
   stop(): void
   abort(): void
 }
-
 const speechWindow = window as Window & {
   SpeechRecognition?: new () => Recognition
   webkitSpeechRecognition?: new () => Recognition
 }
-const Recognizer = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition
+type Status = 'idle' | 'listening' | 'processing'
+const join = (first: string, next: string) => [first, next].filter(Boolean).join(' ')
 
-export function useVoice(append: (value: string) => void) {
+export function useVoice(onTranscript: (value: string) => void) {
   const recognition = useRef<Recognition | null>(null)
-  const [listening, setListening] = useState(false)
+  const restart = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const keepListening = useRef(false)
+  const update = useRef(onTranscript)
+  update.current = onTranscript
+  const [status, setStatus] = useState<Status>('idle')
   const [speaking, setSpeaking] = useState(false)
   const [notice, setNotice] = useState('')
   const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
 
   const stop = useCallback((reset = true) => {
+    keepListening.current = false
+    clearTimeout(restart.current)
     if (recognition.current) {
-      recognition.current.onresult = null
-      recognition.current.onend = null
-      recognition.current.onerror = null
-      recognition.current.abort()
+      const input = recognition.current
+      input.onresult = input.onend = input.onerror = null
       recognition.current = null
+      input.abort()
     }
     if (canSpeak) window.speechSynthesis.cancel()
-    if (reset) {
-      setListening(false)
-      setSpeaking(false)
-    }
+    if (reset) { setStatus('idle'); setSpeaking(false); setNotice('') }
   }, [canSpeak])
   useEffect(() => () => stop(false), [stop])
 
   function listen() {
+    const Recognizer = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition
     if (!Recognizer) {
-      setNotice('This browser does not support voice input. Type your request in the composer.')
+      setNotice('Voice input isn’t supported in this browser. You can type your request.')
       return
     }
-    if (recognition.current) {
-      recognition.current.stop()
+    if (keepListening.current) {
+      keepListening.current = false
+      clearTimeout(restart.current)
+      if (recognition.current) {
+        setStatus('processing')
+        setNotice('Finishing the transcription…')
+        recognition.current.stop()
+      } else {
+        setStatus('idle')
+        setNotice('Microphone stopped. Review your draft before sending.')
+      }
       return
     }
-    const input = new Recognizer()
-    recognition.current = input
-    input.lang = 'en-IN'
-    input.onresult = event => {
-      const transcript = Array.from(event.results).map(result => result[0]?.transcript ?? '').join(' ').trim()
-      if (transcript) {
-        append(transcript)
-        setNotice('Review the transcription and send it when ready.')
+    if (recognition.current) return
+    keepListening.current = true
+    let committed = ''
+    let idleRestarts = 0
+    const start = () => {
+      if (!keepListening.current) return
+      const input = new Recognizer()
+      recognition.current = input
+      input.lang = 'en-IN'
+      input.continuous = true
+      input.interimResults = true
+      let transcript = ''
+      let failed = false
+      input.onresult = event => {
+        if (recognition.current !== input) return
+        // Each event contains the current session's cumulative results.
+        transcript = Array.from(event.results).map(result => result[0]?.transcript ?? '').join(' ').trim()
+        update.current(join(committed, transcript))
+      }
+      input.onerror = ({ error }) => {
+        if (recognition.current !== input || error === 'no-speech' || error === 'aborted') return
+        failed = true
+        keepListening.current = false
+        setStatus('idle')
+        setNotice(['not-allowed', 'service-not-allowed'].includes(error)
+          ? 'Microphone access was denied. Check browser permissions or type your request.'
+          : 'Voice input stopped. You can review the draft, retry, or type.')
+      }
+      input.onend = () => {
+        if (recognition.current !== input) return
+        recognition.current = null
+        committed = join(committed, transcript)
+        idleRestarts = transcript ? 0 : idleRestarts + 1
+        if (keepListening.current && idleRestarts <= 2) {
+          restart.current = setTimeout(start, 180)
+          return
+        }
+        keepListening.current = false
+        setStatus('idle')
+        if (!failed) setNotice(committed ? 'Microphone stopped. Review your draft before sending.' : 'No speech was captured. Try again or type your request.')
+      }
+      try {
+        input.start()
+        setStatus('listening')
+        setNotice('Listening. Press Stop microphone when you’re finished.')
+      } catch {
+        recognition.current = null
+        keepListening.current = false
+        setStatus('idle')
+        setNotice('The microphone could not start. You can type instead.')
       }
     }
-    input.onerror = event => {
-      setNotice(['not-allowed', 'service-not-allowed'].includes(event.error)
-        ? 'Microphone access was denied. You can type instead.'
-        : 'Voice input did not finish. Try again or type your request.')
-    }
-    input.onend = () => {
-      recognition.current = null
-      setListening(false)
-    }
-    try {
-      input.start()
-      setListening(true)
-      setNotice('Listening. Press Stop microphone to finish.')
-    } catch {
-      recognition.current = null
-      setNotice('The microphone could not start. You can type instead.')
-    }
+    start()
   }
 
   function speak(text: string) {
     if (!canSpeak) return
     window.speechSynthesis.cancel()
-    if (speaking) {
-      setSpeaking(false)
-      return
-    }
+    if (speaking) { setSpeaking(false); return }
     const utterance = new SpeechSynthesisUtterance(text)
     utterance.lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN'
     utterance.onend = () => setSpeaking(false)
-    utterance.onerror = () => {
-      setSpeaking(false)
-      setNotice('This device could not read the reply aloud.')
-    }
+    utterance.onerror = () => { setSpeaking(false); setNotice('This device could not read the reply aloud.') }
     setSpeaking(true)
     window.speechSynthesis.speak(utterance)
   }
 
-  return { listening, speaking, notice, canSpeak, listen, speak, stop }
+  return { status, speaking, notice, canSpeak, listen, speak, stop }
 }

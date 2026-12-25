@@ -5,6 +5,9 @@ import type { Profile, Edit } from '../server/domain.js'
 import type { dishCard, restaurantCard } from '../server/catalogue.js'
 import { api, rupees, stream } from './api'
 import { useVoice } from './voice'
+import Markdown from 'react-markdown'
+import { GroupPage } from './group'
+import { useOrderNotices } from './order-notices'
 import './style.css'
 
 type Dish = ReturnType<typeof dishCard>
@@ -13,13 +16,20 @@ type Match = Restaurant & { dishes: Dish[]; etaMinutes: number; dishCount: numbe
 type Page<T> = { matches: T[]; total: number; limit: number; page: number }
 type Message = { role: 'user' | 'assistant'; content: string }
 type Conversation = { id: string; title: string; state: string; messages?: Message[]; pending?: Preview | { cancelOrderId: string } }
-type Trace = { callId: string; name: string; state: string; ms?: number; keys?: string[]; summary?: unknown }
-type Tab = 'Genie' | 'Explore' | 'Orders' | 'Profile' | 'MCP guide'
+type Trace = { callId: string; name: string; state: string; ms?: number }
+type Tab = 'Genie' | 'Explore' | 'Orders' | 'Profile' | 'MCP guide' | 'Groups'
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Please try again.'
-const tabs: { label: Tab; icon: string }[] = [
-  { label: 'Genie', icon: '✦' }, { label: 'Explore', icon: '◉' }, { label: 'Orders', icon: '▤' },
-  { label: 'Profile', icon: '◎' }, { label: 'MCP guide', icon: '⌘' },
+const tabs: { label: Tab; icon: string; route: string }[] = [
+  { label: 'Genie', icon: '✦', route: 'genie' }, { label: 'Explore', icon: '◉', route: 'explore' }, { label: 'Orders', icon: '▤', route: 'orders' },
+  { label: 'Groups', icon: '♧', route: 'groups' }, { label: 'Profile', icon: '◎', route: 'profile' }, { label: 'MCP guide', icon: '⌘', route: 'mcp-guide' },
 ]
+const readRoute = () => location.hash.slice(1).replace(/^\//, '')
+const progress: Record<string, string> = {
+  search_restaurants: 'Finding suitable dishes…', get_menu: 'Checking the menu…',
+  add_to_cart: 'Updating your cart…', edit_cart: 'Updating your cart…', view_cart: 'Checking your cart…',
+  preview_order: 'Preparing your order review…', track_order: 'Checking your order status…',
+  place_order: 'Placing your confirmed order…', cancel_order: 'Cancelling your order…',
+}
 const starters = [
   { icon: '♨', label: 'Spicy under ₹300', text: 'Find something spicy under ₹300.' },
   { icon: '◈', label: 'Jain in 30 minutes', text: 'Find Jain food arriving in 30 minutes.' },
@@ -27,7 +37,7 @@ const starters = [
   { icon: '◷', label: 'What suits this time?', text: 'Recommend eligible dishes for this time of day.' },
 ]
 function Brand() {
-  return <div className="brand"><span aria-hidden="true">✦</span><b>Twiggy <strong>Genie</strong></b></div>
+  return <div className="brand"><img src="/twiggy-mark.png" alt="" width="37" height="37" /><b>Twiggy <strong>Genie</strong></b></div>
 }
 function FieldProfile({ profile, cities }: { profile?: Profile; cities: string[] }) {
   return <>
@@ -60,16 +70,30 @@ function profileData(form: FormData) {
     budget: optionalNumber('budget'), lat: optionalNumber('lat'), lng: optionalNumber('lng'),
   }
 }
-function AuthPage({ cities, onLogin }: { cities: string[]; onLogin: (profile: Profile) => void }) {
+function AuthPage({ cities, onLogin, resetToken, resetDone }: { cities: string[]; onLogin: (profile: Profile) => void; resetToken?: string; resetDone: () => void }) {
   const [signup, setSignup] = useState(false)
+  const [forgot, setForgot] = useState(false)
+  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setError('')
+    setNotice('')
     const form = new FormData(event.currentTarget)
     try {
+      if (resetToken) {
+        if (form.get('password') !== form.get('confirmPassword')) { setError('Enter the same password in both fields.'); return }
+        await api('/api/auth/reset', 'POST', { token: resetToken, password: form.get('password') })
+        resetDone(); setForgot(false); setSignup(false); setNotice('Your password was updated. Sign in with the new password.')
+        return
+      }
+      if (forgot) {
+        await api('/api/auth/forgot', 'POST', { email: form.get('email') })
+        setNotice('If an account uses that email, a reset link will arrive shortly.')
+        return
+      }
       onLogin(await api(signup ? '/api/auth/signup' : '/api/auth/login', 'POST', {
         email: form.get('email'), password: form.get('password'), ...(signup ? { profile: profileData(form) } : {}),
       }))
@@ -79,15 +103,22 @@ function AuthPage({ cities, onLogin }: { cities: string[]; onLogin: (profile: Pr
   return <div className="auth-shell">
     <aside className="auth-art"><Brand /><div><p className="eyebrow">YOUR AI FOOD COMPANION</p><h1>Good food.<br />Just ask.</h1><p>Discover what’s cooking across six Indian cities.</p></div><small>India AI Open · Simulated food ordering</small></aside>
     <main className="auth-main"><form className="auth-form" onSubmit={submit}>
-      <h2>{signup ? 'Create your account' : 'Welcome back'}</h2>
-      <p>{signup ? 'Tell Genie where to deliver and what to keep off your plate.' : 'Sign in to find your next meal.'}</p>
-      <label>Email<input name="email" type="email" required autoComplete="email" /></label>
-      <label>Password<input name="password" type="password" required minLength={10} autoComplete={signup ? 'new-password' : 'current-password'} /></label>
-      {signup && <FieldProfile cities={cities} />}
+      <h2>{resetToken ? 'Set a new password' : forgot ? 'Reset your password' : signup ? 'Create your account' : 'Welcome back'}</h2>
+      <p>{resetToken ? 'Choose a password of at least 10 characters.' : forgot ? 'Enter the email for your Twiggy account.' : signup ? 'Tell Genie where to deliver and what to keep off your plate.' : 'Sign in to find your next meal.'}</p>
+      {!resetToken && <label>Email<input name="email" type="email" required autoComplete="email" /></label>}
+      {(!forgot || resetToken) && <label>{resetToken ? 'New password' : 'Password'}<input name="password" type="password" required minLength={10} autoComplete={signup || resetToken ? 'new-password' : 'current-password'} /></label>}
+      {resetToken && <label>Confirm new password<input name="confirmPassword" type="password" required autoComplete="new-password" /></label>}
+      {signup && !forgot && !resetToken && <FieldProfile cities={cities} />}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="primary" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
-      <button className="text-button" type="button" onClick={() => { setSignup(!signup); setError('') }}>
-        {signup ? 'Already have an account? Sign in' : 'New to Twiggy? Create an account'}
+      {notice && <p role="status">{notice}</p>}
+      <button className="primary" disabled={busy}>{busy ? 'Please wait…' : resetToken ? 'Save new password' : forgot ? 'Send reset link' : signup ? 'Create account' : 'Sign in'}</button>
+      {!signup && !forgot && !resetToken && <button className="text-button" type="button" onClick={() => { setForgot(true); setError(''); setNotice('') }}>Forgot password?</button>}
+      <button className="text-button" type="button" onClick={() => {
+        if (resetToken) resetDone()
+        if (forgot || resetToken) { setForgot(false); setSignup(false) } else setSignup(!signup)
+        setError(''); setNotice('')
+      }}>
+        {forgot || resetToken ? 'Back to sign in' : signup ? 'Already have an account? Sign in' : 'New to Twiggy? Create an account'}
       </button>
     </form></main>
   </div>
@@ -100,6 +131,12 @@ function DishRow({ dish, add, busy }: { dish: Dish; add: (dish: Dish) => void; b
     </div>
     <div className="dish-price"><b>{rupees(dish.pricePaise)}</b><button aria-label={`Add ${dish.name}`} disabled={busy} onClick={() => add(dish)}>＋</button></div>
   </article>
+}
+function RecommendationCards({ rows, add, busy }: { rows: Match[]; add: (dish: Dish) => void; busy: boolean }) {
+  return <div className="restaurant-grid">{rows.map(row => <article className="restaurant" key={row.id}>
+    <div className="restaurant-title"><h3>{row.name}</h3></div>
+    {row.dishes.slice(0, 2).map(dish => <DishRow key={dish.id} dish={dish} add={add} busy={busy || !row.open} />)}
+  </article>)}</div>
 }
 function CartPanel({ cart, edit, onReview, busy, onClose }: {
   cart: Cart | null; edit: (edit: Edit) => void; onReview: () => void; busy: boolean; onClose?: () => void
@@ -152,15 +189,56 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
   useEffect(() => { dialog.current?.showModal() }, [])
   return <dialog ref={dialog} onCancel={close}><div className="dialog-header"><h2>{title}</h2><button className="icon" aria-label="Close preview" onClick={close}>×</button></div>{children}</dialog>
 }
-function Explorer({ city, add, busy }: { city: string; add: (dish: Dish) => void; busy: boolean }) {
+function Explorer({ city, add, busy, createGroup }: { city: string; add: (dish: Dish) => void; busy: boolean; createGroup: (id: string) => void }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
   const [facets, setFacets] = useState('')
+  const [draftFacets, setDraftFacets] = useState('')
+  const [focused, setFocused] = useState(false)
+  const [highlight, setHighlight] = useState(-1)
+  const [choices, setChoices] = useState<{ name: string; kind: string }[]>([])
+  const [suggesting, setSuggesting] = useState(false)
+  const cache = useRef(new Map<string, { at: number; choices: { name: string; kind: string }[] }>())
+  const [context, setContext] = useState<{ meal: Page<Match> & { mealPeriod: string }; weather: { temperature: number; kind: string } | null; weatherMatches: Match[] }>()
+  const [contextBusy, setContextBusy] = useState(false)
   const [openOnly, setOpenOnly] = useState(true)
   const [page, setPage] = useState(1)
   const [results, setResults] = useState<Page<Match> | null>(null)
   const [detail, setDetail] = useState<{ restaurant: Restaurant; matches: Dish[]; total: number; page: number; limit: number } | null>(null)
   const [error, setError] = useState('')
+  useEffect(() => {
+    setHighlight(-1)
+    setChoices([])
+    setSuggesting(false)
+    if (!focused || query.trim().length < 2) return
+    const controller = new AbortController()
+    const params = new URLSearchParams(draftFacets)
+    params.set('query', query.trim()); params.set('city', city); params.set('limit', '12'); params.set('openOnly', String(openOnly))
+    const key = params.toString()
+    const known = cache.current.get(key)
+    if (known && Date.now() - known.at < 30_000) { setChoices(known.choices); return }
+    setSuggesting(true)
+    const timer = setTimeout(() => {
+      void api<Page<Match>>('/api/restaurants?' + key, 'GET', undefined, controller.signal).then(response => {
+        if (controller.signal.aborted) return
+        const seen = new Set<string>()
+        const needle = query.trim().toLowerCase()
+        const supplied = response.matches.flatMap(venue => [
+          { name: venue.name, kind: 'Restaurant' }, { name: venue.cuisine, kind: 'Cuisine' },
+          ...venue.dishes.map(dish => ({ name: dish.name, kind: 'Dish' })),
+        ]).filter(item => {
+          const name = item.name.toLowerCase()
+          if (!name.includes(needle) || seen.has(name)) return false
+          seen.add(name); return true
+        }).sort((a, b) => Number(b.name.toLowerCase().startsWith(needle)) - Number(a.name.toLowerCase().startsWith(needle))
+          || a.name.localeCompare(b.name)).slice(0, 8)
+        if (cache.current.size >= 50) cache.current.clear()
+        cache.current.set(key, { at: Date.now(), choices: supplied })
+        setChoices(supplied)
+      }).catch(() => undefined).finally(() => { if (!controller.signal.aborted) setSuggesting(false) })
+    }, 220)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [city, draftFacets, focused, openOnly, query])
   useEffect(() => {
     let active = true
     const params = new URLSearchParams({ query: filter, city, page: String(page), openOnly: String(openOnly) })
@@ -175,21 +253,44 @@ function Explorer({ city, add, busy }: { city: string; add: (dish: Dish) => void
     try { setDetail(await api(`/api/restaurants/${id}/menu?limit=12&page=${number}&${facets}`)) }
     catch (error) { setError(errorText(error)) }
   }
+  function select(text: string) {
+    setQuery(text); setFilter(text); setFacets(draftFacets); setPage(1); setDetail(null); setFocused(false)
+  }
+  const buildFacets = (form: HTMLFormElement) => {
+    const params = new URLSearchParams()
+    for (const [key, value] of new FormData(form)) if (typeof value === 'string' && value.trim()) params.set(key, value.trim())
+    return params.toString()
+  }
   return <section className="content-page">
     <p className="eyebrow">THE TWIGGY CATALOGUE</p><h1>Explore {city}</h1>
-    <form onSubmit={event => {
+    <form onChange={event => setDraftFacets(buildFacets(event.currentTarget))} onSubmit={event => {
       event.preventDefault()
-      const values = new FormData(event.currentTarget)
-      const params = new URLSearchParams()
-      for (const [key, value] of values) if (typeof value === 'string' && value.trim()) params.set(key, value.trim())
-      setPage(1); setFilter(query); setFacets(params.toString()); setDetail(null)
+      select(query)
     }}>
       <div className="search-form">
-        <input aria-label="Search dishes or restaurants" placeholder="Search dishes, cuisines or restaurants" value={query} onChange={event => setQuery(event.target.value)} />
+        <div className="search-combo"><input role="combobox" aria-autocomplete="list" aria-controls="explore-options"
+          aria-expanded={focused && choices.length > 0} aria-activedescendant={highlight >= 0 ? 'explore-option-' + highlight : undefined}
+          aria-label="Search dishes or restaurants" placeholder="Search dishes, cuisines or restaurants" autoComplete="off" value={query}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={event => { setQuery(event.target.value); setFocused(true) }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') { setFocused(false); setHighlight(-1) }
+            if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && choices.length) {
+              event.preventDefault(); setHighlight(index => event.key === 'ArrowDown' ? (index + 1) % choices.length : index <= 0 ? choices.length - 1 : index - 1)
+            }
+            if (event.key === 'Enter' && focused && choices[highlight]) { event.preventDefault(); select(choices[highlight].name) }
+          }} />
+          {focused && choices.length > 0 && <ul role="listbox" id="explore-options" aria-label="Catalogue suggestions">{choices.map((item, index) =>
+            <li key={item.name} id={'explore-option-' + index} role="option" aria-selected={highlight === index}
+              onMouseDown={event => event.preventDefault()} onClick={() => select(item.name)}><span>{item.name}</span><small>{item.kind}</small></li>)}</ul>}
+          {suggesting && <small role="status" className="search-loading">Looking up suggestions…</small>}
+          {focused && !suggesting && query.trim().length >= 2 && !choices.length &&
+            <small className="search-loading">No suggestions. You can still run the search.</small>}
+        </div>
         <button className="primary">Search</button>
       </div>
       <details className="coordinates"><summary>Search filters</summary><div className="input-pair">
-        <label>Cuisine<input name="cuisine" maxLength={60} /></label>
+        <label>Cuisine<input name="cuisine" list="explore-cuisines" maxLength={60} /></label>
+        <datalist id="explore-cuisines">{[...new Set(results?.matches.map(venue => venue.cuisine))].sort().map(name => <option key={name} value={name} />)}</datalist>
         <label>Maximum price (₹)<input type="number" name="maxPrice" min="1" max="200000" /></label>
         <label>Minimum rating<input type="number" name="minRating" min="0" max="5" step=".1" /></label>
         <label>Maximum delivery time (min)<input type="number" name="maxEta" min="1" max="180" /></label>
@@ -197,6 +298,20 @@ function Explorer({ city, add, busy }: { city: string; add: (dish: Dish) => void
         <label>Diet<select name="diet" aria-label="Search diet"><option value="">My profile</option><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">All profile-compatible</option></select></label>
       </div><button className="secondary">Apply filters</button></details>
     </form>
+    <button className="secondary context-button" disabled={contextBusy} onClick={async () => {
+      setContextBusy(true)
+      try { setContext(await api('/api/recommendations?weather=true')) }
+      catch (problem) { setError(errorText(problem)) }
+      finally { setContextBusy(false) }
+    }}>{contextBusy ? 'Finding suggestions…' : 'Ideas for this time and weather'}</button>
+    {context && <div className="group-card contextual">
+      {context.weather ? <p>{Math.round(context.weather.temperature)}°C near {city} city centre · <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a></p> : <p>Weather data is unavailable. These suggestions use local mealtime.</p>}
+      {context.weatherMatches.length > 0 && <><h2>{context.weather?.kind === 'warm' ? 'Something refreshing' : 'Something warming'}</h2>
+        <RecommendationCards rows={context.weatherMatches} add={add} busy={busy} /></>}
+      <h2>Open for {context.meal.mealPeriod}</h2>
+      <RecommendationCards rows={context.meal.matches} add={add} busy={busy} />
+      {!context.meal.total && <p>No open mealtime dishes match your current preferences.</p>}
+    </div>}
     <label className="check"><input type="checkbox" checked={openOnly} onChange={event => { setPage(1); setOpenOnly(event.target.checked) }} /> Open now</label>
     {error && <p className="error" role="alert">{error}</p>}
     {!results && !error && <p role="status">Loading restaurants…</p>}
@@ -213,6 +328,7 @@ function Explorer({ city, add, busy }: { city: string; add: (dish: Dish) => void
     </div>}
     {detail && <Modal title={detail.restaurant.name} close={() => setDetail(null)}>
       <p>{detail.restaurant.cuisine} · {detail.restaurant.hours} IST · {detail.restaurant.open ? 'Open' : 'Closed'}</p>
+      {detail.restaurant.open && <button className="secondary" disabled={busy} onClick={() => createGroup(detail.restaurant.id)}>Start group order</button>}
       {!detail.matches.length && <p>No dishes match your current profile.</p>}
       {detail.matches.map(dish => <DishRow key={dish.id} dish={dish} add={add} busy={busy || !detail.restaurant.open} />)}
       <div className="pagination">
@@ -238,9 +354,14 @@ function ProfilePage({ profile, cities, save }: { profile: Profile; cities: stri
     {notice && <p role="status">{notice}</p>}
   </section>
 }
-function Guide() {
+function Guide({ trace }: { trace: Trace[] }) {
   return <section className="content-page guide"><p className="eyebrow">DEVELOPER TOOLS</p><h1>Connect an MCP client</h1>
     <p>Use Streamable HTTP and authenticate each request with a Twiggy bearer token.</p>
+    <h2>MCP activity</h2>
+    <p>Tool names, outcomes and timings from the latest Genie turn in this tab.</p>
+    {trace.length ? <ol className="diagnostics">{trace.map(item => <li key={item.callId}>
+      <code>{item.name}</code> <span>{item.state}{item.ms === undefined ? '' : ' · ' + item.ms + ' ms'}</span>
+    </li>)}</ol> : <p>No activity yet. Send Genie a request to capture a trace.</p>}
     <h2>1. Get an evaluator token</h2><pre>{`curl -X POST ${location.origin}/api/eval/token \\\n  -H 'Content-Type: application/json' \\\n  -d '{"diet":"veg","allergens":["peanuts"],"city":"Pune","budget":500}'`}</pre>
     <h2>2. Connect with MCP Inspector</h2><p>Choose Streamable HTTP, paste the endpoint below and enter the token as a Bearer authorization header.</p>
     <pre>{location.origin}/mcp</pre><button className="secondary" onClick={async event => {
@@ -270,7 +391,12 @@ function Orders({ orders, cancel }: { orders: Order[]; cancel: (id: string) => v
 function App() {
   const [profile, setProfile] = useState<Profile | null | undefined>()
   const [cities, setCities] = useState<string[]>([])
-  const [tab, setTab] = useState<Tab>('Genie')
+  const [route, setRoute] = useState(readRoute)
+  const [section, parameter] = route.split('/')
+  const tab = section === 'join' ? 'Groups' : tabs.find(item => item.route === section)?.label ?? 'Genie'
+  const navigate = (next: string) => { if (readRoute() !== next) location.hash = next; setRoute(next) }
+  const setTab = (label: Tab) => navigate(tabs.find(item => item.label === label)!.route)
+  const [groupInvite, setGroupInvite] = useState<{ id: string; url: string }>()
   const [cart, setCart] = useState<Cart | null>(null)
   const [orders, setOrders] = useState<Order[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
@@ -279,7 +405,8 @@ function App() {
   const [trace, setTrace] = useState<Trace[]>([])
   const [suggestions, setSuggestions] = useState<Match[]>([])
   const [prompt, setPrompt] = useState('')
-  const voice = useVoice(text => setPrompt(current => `${current ? current + ' ' : ''}${text}`.slice(0, 2000)))
+  const voiceBase = useRef('')
+  const voice = useVoice(text => setPrompt([voiceBase.current.trimEnd(), text].filter(Boolean).join(' ').slice(0, 2000)))
   const [thinking, setThinking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -292,8 +419,18 @@ function App() {
   const [ready, setReady] = useState<boolean>()
   const [menuOpen, setMenuOpen] = useState(false)
   const bottom = useRef<HTMLDivElement>(null)
+  const chatRequest = useRef<AbortController | null>(null)
   const profileId = profile?.id
+  const account = useRef(profileId)
+  account.current = profileId
   const stopVoice = voice.stop
+  const { notices, observe, dismiss } = useOrderNotices(profileId)
+
+  useEffect(() => {
+    const changed = () => { setRoute(readRoute()); setMenuOpen(false); setError('') }
+    window.addEventListener('hashchange', changed)
+    return () => window.removeEventListener('hashchange', changed)
+  }, [])
 
   useEffect(() => { if (tab !== 'Genie' || !profileId) stopVoice() }, [tab, profileId, stopVoice])
 
@@ -304,12 +441,16 @@ function App() {
   }, [])
   useEffect(() => {
     if (!profileId) return
-    void api<Conversation[]>('/api/conversations').then(setConversations).catch(() => undefined)
+    void api<Conversation[]>('/api/conversations').then(value => {
+      if (account.current === profileId) setConversations(value)
+    }).catch(() => undefined)
     const source = new EventSource('/api/live')
     source.onopen = () => setLiveConnected(true)
     source.onerror = () => setLiveConnected(false)
     source.addEventListener('update', event => {
+      if (account.current !== profileId) return
       const data = JSON.parse(event.data) as { orders: Order[]; cart: Cart }
+      observe(data.orders, true)
       setOrders(data.orders)
       setCart(current => current && current.version > data.cart.version ? current : data.cart)
     })
@@ -318,7 +459,7 @@ function App() {
       if (JSON.parse(event.data).code === 'UNAUTHENTICATED') source.close()
     })
     return () => source.close()
-  }, [profileId])
+  }, [profileId, observe])
   useEffect(() => {
     if (messages.length || thinking) bottom.current?.scrollIntoView({ block: 'nearest' })
   }, [messages, thinking])
@@ -331,6 +472,7 @@ function App() {
     if (thinking) return
     try {
       const data = await api<Conversation>(`/api/conversations/${id}`)
+      if (account.current !== profileId) return
       setConversationId(id); setMessages(data.messages ?? []); setTrace([]); setSuggestions([]); setPreview(null); setTab('Genie')
       if (data.pending && 'confirmationId' in data.pending && Date.parse(data.pending.expiresAt) > Date.now()) {
         setPreviewSource('genie'); setPreview(data.pending); setHighStep(data.state === 'high_value_confirmation')
@@ -338,44 +480,59 @@ function App() {
     } catch (error) { setError(errorText(error)) }
   }
   async function send(text: string) {
-    if (!text.trim() || thinking) return
+    if (!text.trim() || thinking || voice.status !== 'idle') return
+    const controller = new AbortController()
+    chatRequest.current = controller
     setPrompt(''); setThinking(true); setError(''); setTrace([]); setSuggestions([]); setPreview(null)
     setMessages(current => [...current, { role: 'user', content: text }, { role: 'assistant', content: '' }])
     let pendingPreview: (Preview & { secondApproval?: boolean }) | null = null
     let openedId = conversationId
     try {
       await stream('/api/chat', { text, conversationId }, (name, value) => {
+        if (controller.signal.aborted) return
         if (name === 'text') setMessages(current => [...current.slice(0, -1), { role: 'assistant', content: current.at(-1)!.content + String(value) }])
         if (name === 'conversation') { openedId = (value as { id: string }).id; setConversationId(openedId) }
         if (name === 'cart') setCart(value as Cart)
         if (name === 'preview') pendingPreview = value as Preview & { secondApproval?: boolean }
-        if (name === 'order') setOrders(current => [value as Order, ...current.filter(item => item.id !== (value as Order).id)])
+        if (name === 'order') {
+          observe([value as Order])
+          setOrders(current => [value as Order, ...current.filter(item => item.id !== (value as Order).id)])
+        }
         if (name === 'catalogue') {
           const result = value as { name: string; data: Page<Match> }
           if (result.name === 'search_restaurants' && result.data.matches.length) setSuggestions(result.data.matches.slice(0, 3))
         }
         if (name === 'tool') {
-          const tool = value as Trace
+          const { callId, name, state, ms } = value as Trace
+          const tool = { callId, name, state, ms }
           setTrace(current => current.some(item => item.callId === tool.callId)
             ? current.map(item => item.callId === tool.callId ? { ...item, ...tool } : item) : [...current, tool])
         }
         if (name === 'problem') setError((value as { message: string }).message)
-      })
+      }, controller.signal)
+      if (controller.signal.aborted) return
       const received = pendingPreview as (Preview & { secondApproval?: boolean }) | null
       if (received) { setPreviewSource('genie'); setPreview(received); setHighStep(Boolean(received.secondApproval)) }
-      setConversations(await api('/api/conversations'))
+      const history = await api<Conversation[]>('/api/conversations')
+      if (!controller.signal.aborted) setConversations(history)
     } catch (error) {
+      if (controller.signal.aborted) return
       if (openedId) {
         const saved = await api<Conversation>(`/api/conversations/${openedId}`).catch(() => null)
-        if (saved?.messages) setMessages(saved.messages)
+        if (saved?.messages && !controller.signal.aborted) setMessages(saved.messages)
       }
-      setError(errorText(error))
+      if (!controller.signal.aborted) setError(errorText(error))
     }
-    finally { setThinking(false) }
+    finally {
+      if (chatRequest.current === controller) { chatRequest.current = null; setThinking(false) }
+    }
   }
   async function edit(change: Edit) {
     setBusy(true); setError('')
-    try { setCart(await api('/api/cart', 'PATCH', { edit: change, version: cart?.version })); setPreview(null) }
+    try {
+      const updated = await api<Cart>('/api/cart', 'PATCH', { edit: change, version: cart?.version })
+      if (account.current === profileId) { setCart(updated); setPreview(null) }
+    }
     catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
@@ -383,7 +540,9 @@ function App() {
   async function review() {
     setBusy(true); setError('')
     try {
-      setPreview(await api('/api/orders/preview', 'POST', {})); setPreviewSource('manual'); setHighStep(false); setHighChallenge(undefined); setCartOpen(false)
+      const current = await api<Preview>('/api/orders/preview', 'POST', {})
+      if (account.current !== profileId) return
+      setPreview(current); setPreviewSource('manual'); setHighStep(false); setHighChallenge(undefined); setCartOpen(false)
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
@@ -396,16 +555,20 @@ function App() {
         const result = await api<{ requiresHighValue?: boolean; order?: Order }>(
           `/api/conversations/${conversationId}/approve`, 'POST', { confirmationId, highValue: highStep },
         )
+        if (account.current !== profileId) return
         if (result.requiresHighValue) { setHighStep(true); return }
       } else {
         const result = await api<{ requiresHighValue?: boolean; highValueChallenge?: string }>('/api/orders', 'POST', {
           confirmationId, ...(preview.highValue && !highStep ? { beginHighValue: true } : {}),
           ...(highStep ? { highValueAcknowledgement: 'I APPROVE THE HIGH-VALUE TOTAL', highValueChallenge: highChallenge } : {}),
         })
+        if (account.current !== profileId) return
         if (result.requiresHighValue) { setHighChallenge(result.highValueChallenge); setHighStep(true); return }
       }
       setPreview(null); setTab('Orders')
       const [newOrders, newCart] = await Promise.all([api<Order[]>('/api/orders'), api<Cart>('/api/cart')])
+      if (account.current !== profileId) return
+      if (newOrders[0]) observe([newOrders[0]])
       setOrders(newOrders); setCart(newCart)
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
@@ -413,18 +576,27 @@ function App() {
   async function logout() {
     try {
       await api('/api/auth/logout', 'POST', {})
-      reset(); setProfile(null); setCart(null); setOrders([]); setConversations([])
+      account.current = undefined
+      chatRequest.current?.abort()
+      chatRequest.current = null
+      setThinking(false); setConversationId(undefined); setMessages([]); setTrace([]); setSuggestions([]); setPrompt('')
+      setPreview(null); setCartOpen(false); setMenuOpen(false); setError('')
+      setProfile(null); setCart(null); setOrders([]); setConversations([]); setGroupInvite(undefined)
+      history.replaceState(null, '', location.pathname); setRoute('')
     } catch (error) { setError(errorText(error)) }
   }
   if (profile === undefined) return <main className="loading"><Brand /><p role="status">Opening Twiggy Genie…</p></main>
-  if (!profile) return <AuthPage cities={cities} onLogin={setProfile} />
+  if (!profile || section === 'reset') return <AuthPage cities={cities} onLogin={setProfile}
+    resetToken={section === 'reset' ? parameter : undefined} resetDone={() => {
+      setProfile(null); history.replaceState(null, '', location.pathname); setRoute('')
+    }} />
 
   return <div className="workspace">
     <aside className={`sidebar ${menuOpen ? 'menu-open' : ''}`}>
       <Brand /><button className="new-chat" disabled={thinking} onClick={() => { reset(); setMenuOpen(false) }}><span>＋</span> New chat</button>
       <nav aria-label="Workspace">{tabs.map(item => <button key={item.label} className={tab === item.label ? 'selected' : ''} onClick={() => {
         setTab(item.label); setMenuOpen(false); setError('')
-      }}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav>
+      }} aria-current={tab === item.label ? 'page' : undefined}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav>
       <div className="recent"><h2>Recent chats</h2>{conversations.length ? conversations.map(item => <button
         key={item.id} disabled={thinking} onClick={() => { void openConversation(item.id); setMenuOpen(false) }}>{item.title}</button>) : <p>Your conversations appear here.</p>}</div>
       <div className="account"><span>{profile.name.slice(0, 1).toUpperCase()}</span><div><b>{profile.name}</b><small>{profile.city}</small></div><button aria-label="Sign out" title="Sign out" onClick={() => void logout()}>↗</button></div>
@@ -437,6 +609,12 @@ function App() {
       </header>
       {error && <div className="banner error" role="alert">{error}<button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
       {!liveConnected && <div className="banner" role="status">Reconnecting live updates…</div>}
+      {notices.length > 0 && <div className="order-notices" aria-label="Order updates" aria-live="polite">
+        {notices.slice(0, 3).map(notice => <div className="order-notice" key={notice.key}>
+          <button onClick={() => setTab('Orders')}><b>{notice.label}</b><small>{notice.info}</small></button>
+          <button aria-label={'Dismiss ' + notice.label} onClick={() => dismiss(notice.key)}>×</button>
+        </div>)}
+      </div>}
       {tab === 'Genie' && <div className="chat">
         <div className="chat-scroll">
           {!messages.length && <>
@@ -447,44 +625,64 @@ function App() {
             {ready === false && <div className="offline"><p>Genie is offline. You can still build and check out a cart.</p><button className="secondary" onClick={() => setTab('Explore')}>Explore the catalogue →</button></div>}
           </>}
           {messages.map((item, index) => item.content && <article key={index} className={`message ${item.role}`}>
-            <small>{item.role === 'user' ? 'You' : '✦ Genie'}</small><p>{item.content}</p>
+            <small>{item.role === 'user' ? 'You' : '✦ Genie'}</small>
+            {item.role === 'assistant' ? <div className="message-markdown"><Markdown skipHtml disallowedElements={['img']}>{item.content}</Markdown></div> : <p>{item.content}</p>}
           </article>)}
-          {thinking && <p className="working" role="status">✦ Genie is working…</p>}
+          {thinking && <p className="working" role="status">{progress[trace.findLast(tool => tool.state === 'running')?.name ?? ''] ?? 'Looking into your request…'}</p>}
           {suggestions.length > 0 && <div className="restaurant-grid">{suggestions.map(row => <article className="restaurant" key={row.id}>
             <div className="restaurant-title"><h3>{row.name}</h3><span>★ {row.rating}</span></div>
-            {row.dishes.slice(0, 2).map(dish => <DishRow key={dish.id} dish={dish} add={add} busy={thinking || busy || !row.open} />)}
+            {row.dishes.slice(0, 2).map((dish, index) => <div key={dish.id}>
+              <small>Option {suggestions.slice(0, suggestions.indexOf(row)).reduce((count, venue) => count + Math.min(venue.dishes.length, 2), 0) + index + 1}</small>
+              <DishRow dish={dish} add={add} busy={thinking || busy || !row.open} />
+            </div>)}
           </article>)}</div>}
-          {trace.length > 0 && <div className="trace"><h3>MCP activity</h3>{trace.map(item => <details key={item.callId}>
-            <summary><code>{item.name}</code> <span>{item.state}{item.ms !== undefined ? ` · ${item.ms} ms` : ''}</span></summary>
-            <small>Fields: {item.keys?.join(', ') || 'none'}</small>
-            {item.summary != null && <pre>{JSON.stringify(item.summary, null, 2)}</pre>}
-          </details>)}</div>}
           {orders[0] && <button className="track-strip" onClick={() => setTab('Orders')}>Latest order <b>{orders[0].status.replaceAll('_', ' ')}</b> →</button>}
           <div ref={bottom} />
         </div>
         {voice.notice && <small className="voice-status" role="status">{voice.notice}</small>}
         <form className="composer" onSubmit={event => { event.preventDefault(); void send(prompt) }}>
-          <button className="composer-voice" type="button" onClick={voice.listen} disabled={thinking}
-            aria-label={voice.listening ? 'Stop microphone' : 'Start microphone'} aria-pressed={voice.listening}>
-            {voice.listening ? '■' : '🎙'}
-          </button>
           {voice.canSpeak && messages.some(message => message.role === 'assistant' && message.content) &&
             <button className="composer-voice" type="button" disabled={thinking}
               onClick={() => voice.speak(messages.findLast(message => message.role === 'assistant')?.content ?? '')}
               aria-label={voice.speaking ? 'Stop reading reply' : 'Read latest reply aloud'}>{voice.speaking ? '■' : '♫'}</button>}
-          <input aria-label="Ask Genie" placeholder="Ask Genie to find your next meal…" maxLength={2000} value={prompt} onChange={event => setPrompt(event.target.value)} />
-          <button className="primary" aria-label="Send message" disabled={thinking || ready === false || !prompt.trim()}>↑</button>
+          <input aria-label="Ask Genie" placeholder="Ask Genie to find your next meal…" maxLength={2000} value={prompt} readOnly={voice.status !== 'idle'} onChange={event => setPrompt(event.target.value)} />
+          <button className="composer-voice" type="button" onClick={() => {
+            if (voice.status === 'idle') voiceBase.current = prompt
+            voice.listen()
+          }} disabled={thinking || voice.status === 'processing'}
+            aria-label={voice.status === 'listening' ? 'Stop microphone' : 'Start microphone'} aria-pressed={voice.status === 'listening'}>
+            <span className="microphone-mark" aria-hidden="true" />
+          </button>
+          <button className="primary" aria-label="Send message" disabled={thinking || voice.status !== 'idle' || !prompt.trim()}>↑</button>
         </form>
       </div>}
-      {tab === 'Explore' && <Explorer city={profile.city} add={add} busy={busy || thinking} />}
+      {tab === 'Explore' && <Explorer city={profile.city} add={add} busy={busy || thinking} createGroup={async restaurantId => {
+        setBusy(true)
+        try {
+          const group = await api<{ id: string; invite: string }>('/api/groups', 'POST', { restaurantId })
+          if (account.current !== profileId) return
+          setGroupInvite({ id: group.id, url: location.origin + '/#join/' + group.invite })
+          navigate('groups/' + group.id)
+        } catch (problem) { setError(errorText(problem)) }
+        finally { setBusy(false) }
+      }} />}
+      {tab === 'Groups' && <GroupPage id={section === 'groups' ? parameter : undefined} invite={section === 'join' ? parameter : undefined}
+        open={id => { if (account.current === profileId) navigate('groups/' + id) }} explore={() => setTab('Explore')} review={staged => {
+          if (account.current === profileId) { setCart(staged); void review() }
+        }}
+        share={groupInvite?.id === parameter ? groupInvite.url : ''} />}
       {tab === 'Orders' && <Orders orders={orders} cancel={async id => {
         try {
           const updated = await api<Order>(`/api/orders/${id}/cancel`, 'POST', {})
+          if (account.current !== profileId) return
+          observe([updated])
           setOrders(current => current.map(order => order.id === id ? updated : order))
         } catch (error) { setError(errorText(error)) }
       }} />}
-      {tab === 'Profile' && <ProfilePage profile={profile} cities={cities} save={value => { setProfile(value); setPreview(null) }} />}
-      {tab === 'MCP guide' && <Guide />}
+      {tab === 'Profile' && <ProfilePage profile={profile} cities={cities} save={value => {
+        if (account.current === profile.id) { setProfile(value); setPreview(null) }
+      }} />}
+      {tab === 'MCP guide' && <Guide trace={trace} />}
     </main>
     {cartOpen && <button className="backdrop" aria-label="Close cart drawer" onClick={() => setCartOpen(false)} />}
     <div className={`cart-wrap ${cartOpen ? 'drawer-open' : ''}`}>

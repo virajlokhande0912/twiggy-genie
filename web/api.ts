@@ -1,7 +1,7 @@
-export async function api<T>(path: string, method = 'GET', payload?: unknown): Promise<T> {
+export async function api<T>(path: string, method = 'GET', payload?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method, headers: payload === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: payload === undefined ? undefined : JSON.stringify(payload),
+    body: payload === undefined ? undefined : JSON.stringify(payload), signal,
   })
   if (!response.ok) {
     const failure = await response.json().catch(() => ({}))
@@ -9,10 +9,10 @@ export async function api<T>(path: string, method = 'GET', payload?: unknown): P
   }
   return response.status === 204 ? undefined as T : response.json()
 }
-export async function stream(path: string, payload: unknown, onEvent: (name: string, data: unknown) => void) {
+export async function stream(path: string, payload: unknown, onEvent: (name: string, data: unknown) => void, signal?: AbortSignal) {
   const response = await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(65_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(65_000)]) : AbortSignal.timeout(65_000),
   })
   if (!response.ok || !response.body) {
     const failure = await response.json().catch(() => ({}))

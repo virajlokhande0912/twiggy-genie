@@ -34,6 +34,8 @@ The SDK handles MCP negotiation and validation with stateless Streamable HTTP. T
 
 The browser sends chat turns to `POST /api/chat`. The authenticated SSE response emits real tool events, catalogue discoveries, cart snapshots and errors as they happen. The agent collects model prose before sending the completed reply. The chat activity view shows the action and outcome. The MCP guide offers names and timing from the latest turn. Neither UI activity view exposes raw arguments or results.
 
+Recognized cuisine and preference requests can go straight to a read-only MCP search with the user’s explicit filters. A new discovery request supersedes an outstanding review without changing its cart items. For a named dish with an explicit serving count, Genie checks the total budget, searches real eligible dishes, and applies the requested count to an empty cart at its observed version. It stops when an exact match or a named variant is unavailable. A plain dish request first checks eligibility so the agent can explain an unavailable or allergy-conflicting dish without depending on the model. Model-backed turns stop asking Gemini for more prose once MCP has successfully prepared a preview. Both paths lead to the same explicit approval gates.
+
 ```mermaid
 stateDiagram-v2
   [*] --> Discovery

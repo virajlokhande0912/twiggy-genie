@@ -6,17 +6,19 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { makeApp } from '../server/app.js'
+import { Auth } from '../server/auth.js'
 import { database, migrate, type Database } from '../server/db.js'
 import { importDataset, readDataset } from '../server/dataset.js'
 import { dishProblem, effective, indianMealPeriod, isOpen, normalizeAllergens, travelMinutes } from '../server/safety.js'
-import type { Dish, Profile } from '../server/domain.js'
+import { evaluatorInput, type Dish, type Profile } from '../server/domain.js'
 import { connectMcp } from '../server/mcp.js'
 import { Commerce, highValueAcknowledgement } from '../server/commerce.js'
 import { acquireTurn } from '../server/coordination.js'
 import { cityWeather } from '../server/weather.js'
-import { approvalIntent, extractConstraints, orderPortions } from '../server/chat-intent.js'
+import { approvalIntent, extractConstraints, orderPortions, recommendationIntent } from '../server/chat-intent.js'
 
 const midday = new Date('2026-12-23T07:00:00Z')
+const fixtureSecret = randomBytes(32)
 let now = midday
 let db: Database
 let server: Server
@@ -39,7 +41,7 @@ beforeAll(async () => {
   server = createServer().listen(0, '127.0.0.1')
   await once(server, 'listening')
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-  server.on('request', makeApp(db, { origin: 'http://localhost', mcpUrl: base + '/mcp', secret: randomBytes(32), now: () => now,
+  server.on('request', makeApp(db, { origin: 'http://localhost', mcpUrl: base + '/mcp', secret: fixtureSecret, now: () => now,
     simulationSpeed: 60,
     deliverReset: async (email, link) => { resetMail.set(email, link) } }))
 }, 60_000)
@@ -65,6 +67,10 @@ async function user(input: Record<string, unknown> = {}) {
   const response = await request('/api/eval/token', 'POST', { diet: 'veg', allergens: [], city: 'Bengaluru', ...input })
   expect(response.status).toBe(200)
   return response.data.token as string
+}
+// Additional chat fixtures exercise the same issuer without sharing the public per-IP rate-limit bucket.
+function chatFixture(input: Record<string, unknown>) {
+  return new Auth(db, fixtureSecret).evaluator(evaluatorInput.parse({ city: 'Bengaluru', diet: 'veg', ...input }))
 }
 async function chat(token: string, text: string, conversationId?: string) {
   const response = await fetch(base + '/api/chat', {
@@ -358,6 +364,7 @@ describe('competition evaluator contract over Streamable HTTP', () => {
     const result = await chat(token, 'order from Spice House 7, whatever they recommend')
     expect(result.problem).toBeUndefined()
     expect(result.text).toMatch(/Spice House 7.*\?/i)
+    expect(result.catalogue).toBeUndefined()
     expect(result.preview).toBeUndefined()
     expect(result.order).toBeUndefined()
     expect((await request('/api/cart', 'GET', undefined, token)).data).toEqual(initial.data)
@@ -505,6 +512,101 @@ describe('customer experience regressions', () => {
         .toEqual(['PREPARATION_COMPLETE', 'OUT_FOR_DELIVERY'])
       expect(await snapshot(outsider)).toMatchObject({ notificationReads: [], orders: [] })
     } finally { now = midday }
+  })
+
+  it('filters cuisine, meal and dessert requests over MCP without using a model or editing the cart', async () => {
+    const modified = 'Chinese food from my usual restaurant'
+    expect(recommendationIntent(modified, extractConstraints(modified))).toEqual({ browse: true })
+    const scenarios = [
+      { city: 'Pune', text: 'Chinese cuisine, I am allergic to soy', cuisine: 'Chinese', allergen: 'soy' },
+      { city: 'Mumbai', text: 'Chinese food without soy', cuisine: 'Chinese', allergen: 'soy' },
+      { city: 'Pune', text: 'a vegetarian dinner without dairy under 350', allergen: 'dairy', budget: 350, required: true },
+      { city: 'Bengaluru', text: 'a dessert below 150 without tree nuts', cuisine: 'Desserts', allergen: 'tree_nut', budget: 150, required: true },
+      { city: 'Mumbai', text: 'a dessert below 150 without tree nuts', cuisine: 'Desserts', allergen: 'tree_nut', budget: 150, empty: true },
+    ]
+    for (const scenario of scenarios) {
+      const token = await chatFixture({ city: scenario.city, allergens: [scenario.allergen] })
+      const result = await chat(token, scenario.text)
+      expect(result.trace).toEqual(['search_restaurants'])
+      expect(result.problem).toBeUndefined()
+      expect(result.preview).toBeUndefined()
+      const matches = result.catalogue.data.matches
+      if (scenario.required) expect(matches.length).toBeGreaterThan(0)
+      if (scenario.empty) expect(matches).toEqual([])
+      if (!matches.length) expect(result.text).toMatch(/couldn’t find/)
+      for (const venue of matches) {
+        expect(venue.city).toBe(scenario.city)
+        expect(venue.open).toBe(true)
+        if (scenario.cuisine) expect(venue.cuisine).toBe(scenario.cuisine)
+        for (const dish of venue.dishes) {
+          expect(dish.diet).toBe('veg')
+          expect(dish.allergens).not.toContain(scenario.allergen)
+          if (scenario.budget) expect(dish.pricePaise).toBeLessThanOrEqual(scenario.budget * 100)
+        }
+      }
+      expect((await request('/api/cart', 'GET', undefined, token)).data.items).toEqual([])
+      expect((await request('/api/orders', 'GET', undefined, token)).data).toEqual([])
+    }
+  })
+
+  it('explains a named dish excluded by the active profile even without model generation', async () => {
+    for (const [city, allergen, wording] of [
+      ['Chennai', 'shellfish', 'I want prawn curry'],
+      ['Bengaluru', 'egg', 'egg fried rice please'],
+    ] as const) {
+      const token = await chatFixture({ city, diet: 'nonveg', allergens: [allergen] })
+      const unavailable = await chat(token, wording)
+      expect(unavailable.trace).toEqual(['search_restaurants'])
+      expect(unavailable.text).toMatch(/allergen restrictions/)
+      expect(unavailable.problem).toBeUndefined()
+      expect(unavailable.catalogue).toBeUndefined()
+      expect(unavailable.preview).toBeUndefined()
+      expect((await request('/api/cart', 'GET', undefined, token)).data.items).toEqual([])
+      expect((await request('/api/orders', 'GET', undefined, token)).data).toEqual([])
+    }
+  })
+
+  it('uses exact named servings and total budget for checkout and never substitutes a different dish', async () => {
+    const buyer = await chatFixture({ budget: 700 })
+    const named = await chat(buyer, 'Mysore Masala Dosa for two')
+    expect(named.trace).toEqual(['view_cart', 'search_restaurants', 'edit_cart', 'preview_order'])
+    expect(named.preview.items).toEqual([expect.objectContaining({ id: 'D0001', quantity: 2 })])
+    expect(named.preview.totalPaise).toBe(68600)
+    expect((await request('/api/orders', 'GET', undefined, buyer)).data).toEqual([])
+
+    const regional = await chatFixture({ city: 'Mumbai', diet: 'nonveg' })
+    const regionalOrder = await chat(regional, 'chicken biryani for two')
+    expect(regionalOrder.preview.items).toEqual([expect.objectContaining({
+      name: expect.stringMatching(/^Hyderabadi Chicken Biryani/), quantity: 2,
+    })])
+    expect((await request('/api/orders', 'GET', undefined, regional)).data).toEqual([])
+
+    const browse = await chat(buyer, 'South Indian food without dairy', named.conversation.id)
+    expect(browse.trace).toEqual(['discard_preview', 'search_restaurants'])
+    expect((await place(buyer, named.preview.confirmationId)).data.error.code).toBe('CONFIRMATION_EXPIRED')
+    expect((await request('/api/cart', 'GET', undefined, buyer)).data.items[0].quantity).toBe(2)
+    const rejected = await chat(buyer, 'Yes, place my order.', named.conversation.id)
+    expect(rejected.text).toMatch(/no active preview/)
+    expect((await request('/api/orders', 'GET', undefined, buyer)).data).toEqual([])
+
+    const exactBudget = await chatFixture({ budget: 544 })
+    const affordable = await chat(exactBudget, 'Please order Mysore Masala Dosa for two')
+    expect(affordable.preview.totalPaise).toBe(54400)
+    expect(affordable.preview.items).toEqual([expect.objectContaining({ id: 'D2114', quantity: 2 })])
+    for (const [city, diet, budget, wording] of [
+      ['Bengaluru', 'veg', 543.99, 'Mysore Masala Dosa for two'],
+      ['Delhi', 'nonveg', 1000, 'chicken biryani for two'],
+      ['Pune', 'veg', 400, 'order 10 paneer biryanis for the office'],
+    ] as const) {
+      const token = await chatFixture({ city, diet, budget })
+      const unavailable = await chat(token, wording)
+      expect(unavailable.trace).toEqual(['view_cart', 'search_restaurants'])
+      expect(unavailable.text).toMatch(/couldn’t find/)
+      expect(unavailable.catalogue).toBeUndefined()
+      expect(unavailable.preview).toBeUndefined()
+      expect((await request('/api/cart', 'GET', undefined, token)).data.items).toEqual([])
+      expect((await request('/api/orders', 'GET', undefined, token)).data).toEqual([])
+    }
   })
 
   it('handles customer recommendations and exact checkout phrases without a model or silent cart changes', async () => {

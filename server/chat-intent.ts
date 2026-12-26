@@ -88,6 +88,25 @@ export function orderPortions(text: string) {
   return value !== undefined && value >= 1 && value <= 20 ? value : undefined
 }
 
+export function namedServingRequest(text: string) {
+  const value = numericText(text.trim()).replace(/[.!?।]+$/, '')
+  if (/\b(?:under|within|without|no|not|allerg\w*|from|instead|and|or|before|after)\b/i.test(value)) return
+  const order = value.match(new RegExp('^(?:(?:please|i want to|i would like to) )?order ' + countPattern + ' ([\\p{L}][\\p{L} -]{1,59}?)(?: for (?:the )?(?:office|team|family|group))?$', 'iu'))
+  if (order) return { dish: order[2], quantity: count(order[1]) }
+  const named = value.replace(/^(?:please )?(?:(?:i want to |i would like to )?order |get me |i want )/i, '')
+  const servings = named.match(new RegExp('^([\\p{L}][\\p{L} -]{1,59}?) for ' + countPattern + '(?: people| servings)?$', 'iu'))
+  if (servings) return { dish: servings[1], quantity: count(servings[2]) }
+}
+
+export function plainDishRequest(text: string) {
+  const value = text.trim().replace(/[.!?।]+$/, '')
+  const name = value.match(/^i (?:want|would like) (?:an? |some )?(.+?)(?: please)?$/iu)?.[1]
+    ?? value.match(/^(.+?) please$/iu)?.[1]
+  if (!name || !/^[\p{L}]+(?:[ -][\p{L}]+){1,5}$/u.test(name)) return
+  if (/\b(?:order|add|remove|find|show|make|repeat|cook|get|track|cancel|clear|confirm|place|something|food|meal|this|that|usual|same|with|without|for|from|and|or|not)\b/i.test(name)) return
+  return name.toLowerCase()
+}
+
 export function extractConstraints(text: string): Constraints | null {
   const value = text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
   const amount = /\b(?:under|at most|up to|budget(?: of| to| is)?|below|within|max(?:imum)?)\s*(₹|rs\.?\s*)?\s*(\d[\d,]{0,7}(?:\.\d+)?)(?![\d,]|\.\d)/gi
@@ -130,6 +149,14 @@ export function recommendationIntent(text: string, constraints: Constraints | nu
   const meal = value.match(/\b(breakfast|lunch|snacks|dinner)\b/i)?.[1]?.toLowerCase()
   const milder = /\b(?:less spicy|milder)\b/i.test(value)
   const generic = /^(?:please )?(?:find|show me|suggest|recommend)\s+(?:something\b|(?:jain|vegetarian|veg|eggetarian) food\b)/i.test(value)
+  const lead = value.replace(/^(?:(?:please )?(?:find|show me|suggest|recommend|browse|list)\s+)?(?:some |an? )?/i, '')
+  const cuisine = lead.match(/^(Chinese|South Indian|North Indian|Street Food|Seafood)\b(?=\s+(?:food|cuisine|options|dishes|under|without|within)\b|[,!.?]|$)/i)?.[1]
+    ?? (/^desserts?(?=\s+(?:under|below|within|without|with|options|dishes)\b|[.!?]|$)/i.test(lead) ? 'Desserts' : undefined)
+  const profileMeal = /^(?:jain|vegetarian|veg|eggetarian)\s+(?:food|meal|breakfast|lunch|snacks|dinner)(?=\s|[,!.?]|$)/i.test(lead)
+  if ((cuisine || profileMeal) && !/\b(?:order|add|remove|replace|swap|buy|checkout)\b/i.test(value)) {
+    if (/\b(?:from|with|only|except|but|including|include|before|after)\b/i.test(value)) return { browse: true }
+    return { browse: true, filter: { ...constraints, ...(cuisine ? { cuisine } : {}), ...(meal ? { mealPeriod: meal } : {}) } }
+  }
   if (!browse && !broadGet) return { browse: false }
   if (!(named || broadGet || (generic && (constraints || meal || milder)))) return { browse }
   const query = named && !/^(?:jain|vegetarian|veg|eggetarian|spicy|mild|milder|less spicy)$/i.test(named) ? named : undefined

@@ -5,7 +5,7 @@ import type { Database } from './db.js'
 import { Problem, uuid } from './domain.js'
 import { highValueAcknowledgement, type Cart, type Preview } from './commerce.js'
 import { connectMcp, toolDefinitions } from './mcp.js'
-import { approvalIntent, clearCartIntent, extractConstraints, namedItems, orderManagementIntent, orderPortions, recommendationIntent, repeatOrderIntent,
+import { approvalIntent, clearCartIntent, extractConstraints, namedItems, namedServingRequest, orderManagementIntent, orderPortions, plainDishRequest, recommendationIntent, repeatOrderIntent,
   requestedQuantity, requestedRestaurant, revisedComposition, safetyBypassIntent, swapIntent, unspecifiedOrder } from './chat-intent.js'
 import { addNamedDish, applyComposition, applySwap, cartReceipt, quantityTarget } from './agent-cart.js'
 import { mergeConstraints } from './safety.js'
@@ -18,6 +18,8 @@ type Conversation = {
   id: string; title: string; state: State; messages: Message[]; pending: Pending | null; version: number; recommendations: string[]
 }
 type Emit = (event: string, value: unknown) => void
+const menuName = (name: string) => name.toLowerCase().replace(/\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim()
+const isNamedVariant = (name: string, query: string) => menuName(name) === query || menuName(name).endsWith(' ' + query)
 function providerProblem(error: unknown) {
   const cause = RetryError.isInstance(error) ? error.lastError : error
   const status = APICallError.isInstance(cause) ? cause.statusCode : undefined
@@ -120,6 +122,8 @@ export class Agent {
           const cart = await this.callCheckout('view_cart', token, {}, signal, emit) as unknown as Cart
           return reply(cartReceipt(cart), 'cart', cart)
         }
+        await discardPreview()
+        session.state = 'discovery'
         const result = await this.callCheckout('search_restaurants', token, recommendation.filter!, signal, emit)
         const matches = (result as { matches?: { dishes: { id: string }[] }[] }).matches ?? []
         session.recommendations = matches.slice(0, 3).flatMap(row => row.dishes.slice(0, 2).map(dish => dish.id))
@@ -246,7 +250,7 @@ export class Agent {
     const delegatesSelection = selection?.selection === 'composition' && /^(?:you choose|choose for me|surprise me)[.!]?$/i.test(text.trim())
     const portions = orderPortions(text) ?? (delegatesSelection ? selection.quantity : undefined)
     let portionDishAdded = false
-    const run = async (name: keyof typeof toolDefinitions, arguments_: Record<string, unknown>) => {
+    const run = async (name: keyof typeof toolDefinitions, arguments_: Record<string, unknown>, publishCatalogue = true) => {
       if (++calls > 12) return { error: { code: 'TOOL_LIMIT', message: 'Tool limit reached for this turn.' } }
       if (recommendation.browse && explicit && (name === 'search_restaurants' || name === 'get_menu')) {
         arguments_ = { ...arguments_, ...mergeConstraints(arguments_, explicit) }
@@ -281,11 +285,11 @@ export class Agent {
         })
         if (!result.isError && output?.data) {
           if (name === 'add_to_cart' && portions !== undefined) portionDishAdded = true
-          if (name === 'search_restaurants') {
+          if (name === 'search_restaurants' && publishCatalogue) {
             const matches = (output.data as { matches: { dishes: { id: string }[] }[] }).matches
             if (matches.length) session.recommendations = matches.slice(0, 3).flatMap(row => row.dishes.slice(0, 2).map(dish => dish.id))
           }
-          if (name === 'search_restaurants' || name === 'get_menu') emit('catalogue', { name, data: output.data })
+          if (publishCatalogue && (name === 'search_restaurants' || name === 'get_menu')) emit('catalogue', { name, data: output.data })
           if (name === 'add_to_cart' || name === 'edit_cart' || name === 'set_cart_constraints') {
             session.pending = null
             session.state = 'cart_editing'
@@ -306,7 +310,7 @@ export class Agent {
             emit('preview', session.pending)
           }
         }
-        return modelData(name, output)
+        return publishCatalogue ? modelData(name, output) : output ?? {}
       } catch {
         const failure = { code: 'TOOL_UNAVAILABLE', message: 'The commerce tool did not finish. Refresh the cart before retrying a mutation.' }
         emit('tool', { callId, name, state: 'failed', ms: Math.round(performance.now() - start), summary: failure })
@@ -316,6 +320,32 @@ export class Agent {
     try {
       const respond = (message: string) => { answer = message; emit('text', answer) }
       const readCart = async () => (await run('view_cart', {})).data as Cart | undefined
+      const unspecified = unspecifiedOrder(text)
+      const serving = !recommendation.browse && !selection && !explicit && !unspecified ? namedServingRequest(text) : undefined
+      if (serving) {
+        session.recommendations = []
+        if (serving.quantity < 1 || serving.quantity > 20) return respond('Choose between one and 20 servings.')
+        const cart = await readCart()
+        if (!cart) return respond('I couldn’t read your cart. Please try again.')
+        if (cart.items.length) return respond('Your cart already has dishes. Would you like to keep it or clear it before choosing a new order?')
+        const ceiling = cart.safety.maxBudgetPaise
+        const perServing = ceiling === null ? null : Math.floor(ceiling / serving.quantity)
+        if (perServing === 0) return respond('Those servings would exceed your total budget. Would you like to change the quantity?')
+        const query = serving.dish.toLowerCase().replace(/\s+/g, ' ').replace(/\b(biryani|dosa|vada|roll|pizza|paratha|burger)s\b/g, '$1')
+        const found = await run('search_restaurants', { query, limit: 20,
+          ...(perServing === null ? {} : { maxPrice: perServing / 100 }) }, false)
+        if (found.error) return respond((found.error as { message: string }).message)
+        const matches = (found.data as { matches: { id: string; dishes: Cart['items'] }[] }).matches
+        const options = matches.flatMap(venue => venue.dishes)
+        const dish = options.find(item => menuName(item.name) === query)
+          ?? options.find(item => isNamedVariant(item.name, query))
+        if (!dish) return respond('I couldn’t find enough eligible servings of that dish within your current limits. Would you like to change the dish or quantity?')
+        const changed = await run('edit_cart', { edit: { operation: 'set_items', items: [{ dishId: dish.id, quantity: serving.quantity }] },
+          restaurantId: dish.restaurantId, expectedVersion: cart.version })
+        if (changed.error) return respond((changed.error as { message: string }).message)
+        const preview = await run('preview_order', { restaurantId: dish.restaurantId })
+        return respond(preview.error ? (preview.error as { message: string }).message : 'Review your order and confirm when ready.')
+      }
       if (explicit && !recommendation.browse) {
         const changed = await run('edit_cart', { edit: { operation: 'constraints', constraints: explicit, revise: true } })
         const error = changed.error as { message?: string } | undefined
@@ -327,7 +357,6 @@ export class Agent {
           return
         }
       }
-      const unspecified = unspecifiedOrder(text)
       const revision = revisedComposition(text)
       const choices = namedItems(revision ?? text.trim().replace(/^(?:(?:i want to |please )?order)\s+/i, ''))
       const explicitList = Boolean(choices && choices.length > 1 && !selection)
@@ -460,11 +489,12 @@ export class Agent {
       }
       const requested = requestedRestaurant(text)
       if (requested) {
-        const result = await run('search_restaurants', { query: requested, limit: 20 })
+        const result = await run('search_restaurants', { query: requested, limit: 20 }, false)
         const matches = (result.data as { matches?: { id: string; name: string }[] } | undefined)?.matches
         const normalized = (label: string) => label.toLowerCase().replace(/\s+/g, ' ')
         restaurantScope = matches?.find(venue => normalized(venue.name) === normalized(requested))?.id
         if (!restaurantScope) {
+          session.recommendations = []
           const error = result.error as { message?: string } | undefined
           answer = error?.message ?? `I couldn't find eligible dishes from ${requested}. Would you like options from a different restaurant?`
           emit('text', answer)
@@ -473,6 +503,16 @@ export class Agent {
       }
       if (/^(?:something nice|something good|i(?: am|'m) hungry)[.!?]?$/i.test(text.trim())) {
         return respond('What kind of food would you like, or should I choose a cuisine for you?')
+      }
+      const plainDish = !explicit && !selection && !requested && !recommendation.browse ? plainDishRequest(text) : undefined
+      if (plainDish) {
+        const found = await run('search_restaurants', { query: plainDish, limit: 20 }, false)
+        if (found.error) return respond((found.error as { message: string }).message)
+        const matches = (found.data as { matches: { dishes: { name: string }[] }[] }).matches
+        if (!matches.some(venue => venue.dishes.some(dish => isNamedVariant(dish.name, plainDish)))) {
+          session.recommendations = []
+          return respond('I couldn’t find that dish within your current limits. Your dietary and allergen restrictions still apply. Would you like other options?')
+        }
       }
       if (!this.modelId || !this.key) throw new Problem('MODEL_UNAVAILABLE', 'Genie is offline. You can browse and order directly from the catalogue.', 503)
       const tools: ToolSet = {}
@@ -506,7 +546,8 @@ export class Agent {
       const provider = createGoogleGenerativeAI({ apiKey: this.key })
       const result = streamText({
         model: provider(this.modelId), system, messages: session.messages, tools,
-        stopWhen: stepCountIs(7), maxOutputTokens: 2048, maxRetries: 1, abortSignal: timeout,
+        stopWhen: [stepCountIs(7), () => Boolean(session.pending && 'confirmationId' in session.pending)],
+        maxOutputTokens: 2048, maxRetries: 1, abortSignal: timeout,
       })
       for await (const part of result.fullStream) {
         if (part.type === 'error') throw providerProblem(part.error)

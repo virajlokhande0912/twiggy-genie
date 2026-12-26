@@ -10,9 +10,11 @@ Evaluator endpoint — `POST https://twiggy-genie-eight-omega.vercel.app/api/eva
 
 Health — [Production health](https://twiggy-genie-eight-omega.vercel.app/health).
 
-Final verification and requirement status — [Competition audit](docs/AUDIT.md).
+Final verification and remaining limitations — [Pre-submission audit](docs/PRE-SUBMISSION.md).
 
-Official intent results — 34/40 original baseline and 31/40 under the stricter full audit protocol. [Evaluation report](docs/EVALUATION.md)
+The pre-submission evaluator passed **31 of 40 published intents**. The original 34/40 baseline used earlier assertions. [Dated results and per-case evidence](docs/EVALUATION.md#pre-submission-rerun-on-26-december-2026)
+
+Five-minute demonstration and preparation — [Walkthrough](WALKTHROUGH.md).
 
 ## Project description
 
@@ -20,4 +22,4 @@ Twiggy Genie helps users discover and order simulated meals from a six-city Indi
 
 The same commerce rules enforce diet, allergens, a total budget and expiring checkout confirmation across REST and MCP.
 
-Genie streams model responses and real tool activity, then tracks simulated delivery after explicit user approval.
+Genie streams real tool activity and cart updates, delivers the completed model reply, and tracks simulated delivery after explicit user approval.

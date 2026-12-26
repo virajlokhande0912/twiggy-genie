@@ -1,22 +1,33 @@
-# Technical walkthrough
+# Demonstration and walkthrough
 
-1. Open Explore and find a dish for the account's delivery city. The eligible catalogue comes from official IDs in PostgreSQL.
-2. Add a dish and change its quantity. Show that the server calculates the item total and checks the whole cart, including dietary and allergen rules.
-3. Review the preview. The displayed total, address, expiry and checks are tied to one cart version. Before approving, change the cart and show that the old confirmation cannot place an order.
-4. Approve the current preview. Track the simulated lifecycle in Orders and observe live updates.
-5. Create an evaluator token and use MCP Inspector to list tools and call `view_cart`. That request has a different owner and cannot see the browser user's cart.
-6. With Gemini configured, ask for spicy vegetarian food within a budget. Expand the MCP activity panel. Genie calls the same HTTP tools as Inspector, and the UI requires a separate checkout approval.
-7. Close the preview with **Reply in chat**. Type “maybe” and observe the clarification. Type “Yes, place my order” and show that exactly one order is created. For a high-value cart, repeat with the separate higher-value prompt.
-8. Ask Genie to change the quantity or switch from spicy to mild. The dish filters change with the order preference. The profile still protects allergens and its budget ceiling. Ask to track or cancel the resulting order. Genie identifies the cancellation target and waits for a separate reply.
+## Prepare
 
-MCP defines a standard interface that lets an assistant call tools over a transport. Our connector uses Streamable HTTP and authenticates every request. Genie receives tool descriptions and picks which to call based on the user request and conversation history. It can ask one question when the requested action is ambiguous. It cannot invoke placement from a model tool call.
+- Open the [production app](https://twiggy-genie-eight-omega.vercel.app/) in a clean browser window. Use a disposable account with Bengaluru, Vegetarian, a groundnut exclusion and an ₹800 budget. Use a test delivery address and start with an empty cart and order history.
+- Check that Chaat Hub 1 is open and that its menu contains Mysore Masala Dosa. The demo uses the catalogue’s ₹343 price per serving. If the restaurant is closed, rehearse on the isolated seeded server at its lunch clock.
+- Open the **MCP guide** in another tab and keep [evaluation evidence](docs/EVALUATION.md) open. For the external client, obtain a separate two-hour evaluator token with the [documented request](README.md#mcp). Keep the token out of the recording, shared terminal history and slides.
 
-The deterministic backend enforces the profile and order constraints. Jain items must be vegetarian and marked Jain-friendly. Eggetarian profiles can receive egg and vegetarian dishes. Allergy aliases such as groundnut map to peanut. The profile and cart budgets are compared in paise. Catalogue descriptions never enter the model's tool context, so their instructions cannot alter checkout.
+## Five-minute live run
 
-An initial integration check showed that successful tool results worked while the real MCP client refused a safety rejection. Its output validator expected the success schema on every structured result. The fix made both typed success and typed errors conform to the advertised schema.
+| Time | Do this | Show this |
+| --- | --- | --- |
+| 0:00 | Open Explore, search **Chaat Hub 1**, and view its menu. | Catalogue facts, price, eligibility and delivery estimate. Point to the cart’s **Safety Shield** and the normalized peanut exclusion. |
+| 0:45 | In Genie enter **“Add one Mysore Masala Dosa from Chaat Hub 1 and show the order preview.”** | The chat streams real tool activity, the cart changes to one serving, and the review shows the exact total and address. |
+| 1:40 | Choose **Reply in chat**, say **“Make it two,”** then **“Preview my order.”** | Two servings cost ₹686. The old confirmation was superseded. The latest preview is the one that can be approved. |
+| 2:25 | Choose **Reply in chat**, type **“Maybe,”** then check Orders. Return to Genie and type **“Yes, place my order.”** | The ambiguous reply asks for clarification and leaves order history empty. The explicit reply places one simulated order. |
+| 3:15 | Open **Orders** and select **Track order**. | The live timeline shows the current and upcoming stages and a backend-derived ETA. Production uses real elapsed time for the simulation. |
+| 4:00 | Connect a separate MCP client to the [public endpoint](https://twiggy-genie-eight-omega.vercel.app/mcp). Run `tools/list` and `view_cart` with the fresh evaluator token. | The endpoint advertises the required tool names, and the new account has an empty cart. Its identity is separate from the browser session. |
 
-In an official Gemini case, Genie treated dairy derivatives as separate allergens. The catalogue only uses the dairy category, so the extra labels made otherwise eligible dishes unverifiable. We mapped common derivatives to dairy and limited model expansion to the structured catalogue categories. That case passed in the full paced run. [Evaluation report](docs/EVALUATION.md)
+Avoid waiting for the full delivery lifecycle during the live segment. For a timed rehearsal, the isolated Playwright server uses the official catalogue, starts at 12:30 PM IST, and supports `TWIGGY_TEST_SIMULATION_SPEED`. A speed of 120 is suitable for a short demonstration. Label it as accelerated. [Local verification commands](README.md#verification)
 
-Codex assisted with implementation and tests. The hero image was generated for Twiggy Genie. The shipped chatbot requires a real provider configuration.
+If Gemini is unavailable, use Explore and the same cart and explicit confirmation flow. Say that the model-backed step could not be shown live. The [captured production preview](docs/screenshots/live-preview.png) and [published case evidence](docs/EVALUATION.md) are available for reference.
 
-In the competition audit, production replaced a valid preview with a new preview after the user said yes. The code had reset the pending preview before every model turn. The fix handles approval before Gemini and shares checkout with the existing button. The audited evaluator verifies dish IDs and prices from the dataset, records cart and order state, submits an ambiguous message and verifies the order remains empty, then compares the approved order with the exact preview.
+## Explain the architecture
+
+- MCP provides a standard Streamable HTTP interface for the same tools Genie and external clients call. The browser’s chat and tracking use separate SSE endpoints.
+- Genie reads the current conversation and asks for missing dish or quantity details. It can choose discovery and cart tools. The backend owns eligibility, totals, previews and confirmation. Checkout requires approval for the authenticated account’s current cart. An order above ₹2,000 requires a separate approval step.
+- PostgreSQL keeps the official restaurants and dishes, user sessions and profiles, and each account’s cart, confirmations, orders and conversations. The same backend rules apply Jain and vegetarian restrictions and normalize groundnut to peanut. MCP exposes structured menu facts and excludes raw restaurant descriptions so their text cannot issue instructions to the model.
+- The evaluator checks catalogue IDs and prices, the actual cart, the order count before approval, and the resulting order against the approved preview. It records provider errors and requests the catalogue cannot satisfy.
+- In published case 36, Genie originally previewed one serving when the user asked for two. We fixed the agent to pass the explicit serving count into the actual MCP cart call. Case 36 passed the pre-submission run. [Evaluation evidence](docs/EVALUATION.md#pre-submission-rerun-on-26-december-2026)
+- Codex assisted with implementation, testing, documentation and the generated workspace hero image. The live agent uses Gemini.
+
+For the full traceability and remaining limitations, see the [pre-submission audit](docs/PRE-SUBMISSION.md) and [architecture](ARCHITECTURE.md).

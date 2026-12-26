@@ -1,6 +1,6 @@
 # Competition audit
 
-This records the earlier competition audit. Group ordering and weather have since been released. [Current customer experience verification](CUSTOMER-EXPERIENCE.md)
+This records the earlier competition audit. Group ordering and weather have since been released. [Latest pre-submission verification](PRE-SUBMISSION.md)
 
 ## Baseline on `7826c88`
 

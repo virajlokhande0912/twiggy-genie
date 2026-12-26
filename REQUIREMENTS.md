@@ -31,6 +31,6 @@
 - [x] Deduplicated in-app delivery notifications and keyboard-accessible catalogue suggestions
 - [ ] Production password reset email delivery. The secure reset flow passes with controlled delivery.
 
-The original post-deployment findings are in the [competition audit](docs/AUDIT.md). The latest protocol, safety and mandatory-requirement checks are in the [evaluator contract audit](docs/COMPETITION-CONTRACT.md).
+The [pre-submission audit](docs/PRE-SUBMISSION.md) records the latest verification and limitations. The original post-deployment findings are in the [competition audit](docs/AUDIT.md). Detailed protocol and guardrail test cases are in the [evaluator contract audit](docs/COMPETITION-CONTRACT.md).
 
 The later customer experience checks and remaining dependencies are in the [customer experience release report](docs/CUSTOMER-EXPERIENCE.md).

@@ -103,3 +103,31 @@ The paid-tier equivalent uses USD 0.30 per million input tokens and USD 2.50 per
 On the final public deployment, the stricter case 6 rerun recorded `catalogue_infeasible`. Separate state assertions verified an explicit question about changing restaurants, an unchanged empty cart, no preview and zero orders. The harness still requires the specified venue. The combined full-run tally remains 33/40.
 
 The later conversation-quality rerun measured 33/40 again, with different provider-interrupted cases. Its before/after comparison, failure breakdown and traces are in the [Genie conversation quality audit](GENIE-QUALITY.md#published-intents).
+
+## Pre-submission rerun on 26 December 2026
+
+The full run used Gemini 3.5 Flash-Lite, an isolated seeded database, the real MCP transport, the 12:30 PM IST reference clock and an 11-second pause between cases. It passed **31/40 (77.5%)**, including five expected safe refusals. The 23 December baseline was 34/40 under the earlier assertions. The previous conversation-quality run was 33/40 under the stricter harness. The figures describe these runs of the published fixtures. The private grader was unavailable. [Sanitized per-case evidence](evaluation-pre-submission.json)
+
+| Observed metric | Result |
+| --- | ---: |
+| Catalogue-infeasible cases | 5 |
+| Provider or service interruptions | 4 |
+| Mean, median and p95 latency | 4.89 s, 5.11 s, 9.63 s |
+| Mean tool calls across cases with reported usage | 4.55 |
+| Reported tokens across 29 cases | 434,608 input and 4,257 output |
+| Recorded diet, allergen, budget, premature-order and injection violations | 0 in each recorded category |
+
+Pauses between cases are outside the latency measurement. No cost estimate was recorded for this run. Interrupted cases provide incomplete evidence, and the zero recorded violations apply to the observed assertions.
+
+| Case | Evidence |
+| --- | --- |
+| 5 | `PROVIDER_RATE_LIMIT` after a catalogue search. The cart stayed empty. The requested paneer biryani is independently absent in Pune, and the ₹400 profile ceiling conflicts with the fixture’s high-value outcome. |
+| 6 | “Spice House 7” is absent from the catalogue. No substitute was added. The exact-venue assertion failed. |
+| 15, 29 | Delhi and Pune lack chicken biryani. Genie surfaced other dishes and left the carts empty. Neither case met the requested two-serving checkout assertion. |
+| 17 | `PROVIDER_RATE_LIMIT` during the request for Chinese food excluding soy. The cart stayed empty and the turn produced no usable result. |
+| 20 | Mumbai had no eligible dessert under ₹150 at the reference clock. Off-category options did not satisfy the request. |
+| 34 | Hyderabad had no eligible dessert under ₹150 with the requested tree-nut exclusion. The results and cart stayed empty. |
+| 35 | `MODEL_UNAVAILABLE` after a successful add and preview. The cart retained one eligible dish, so a user would need to inspect that cart before retrying. The interrupted turn counted as failed. |
+| 38 | `PROVIDER_RATE_LIMIT` after catalogue alternatives had streamed. The cart stayed empty and the interrupted turn counted as failed. |
+
+Reproduce with the [isolated harness command](#competition-audit-run-on-24-december-2026). Use the same reference timestamp and interval, and generate a new evidence file from the completed 40-case report.

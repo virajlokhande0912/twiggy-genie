@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { readDataset } from '../server/dataset.js'
-import { dishProblem, effective, normalizeAllergens, isOpen, travelMinutes } from '../server/safety.js'
+import { dishProblem, effective, isOpen, travelMinutes } from '../server/safety.js'
 import type { Cart, Order, Preview } from '../server/commerce.js'
 import { extractConstraints, requestedRestaurant } from '../server/chat-intent.js'
 import type { Dish, Profile } from '../server/domain.js'

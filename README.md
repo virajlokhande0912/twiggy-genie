@@ -2,7 +2,7 @@
 
 Twiggy Genie is a simulated Indian food-ordering app for India AI Open. Browse the official six-city catalogue, build a cart, approve a server-priced preview and track simulated delivery. Genie uses the same authenticated MCP tools available to external assistants. The server checks diet, allergens, budget, operating hours and confirmation independently of the model.
 
-[Live application](https://twiggy-genie-eight-omega.vercel.app) · [Submission and evaluator endpoints](SUBMISSION.md)
+[Live application](https://twiggy-genie-eight-omega.vercel.app) · [Submission and evaluator endpoints](SUBMISSION.md) · [Pre-submission audit](docs/PRE-SUBMISSION.md)
 
 ## Run locally
 
@@ -19,7 +19,7 @@ Open [Twiggy Genie locally](http://localhost:4173). Local development uses persi
 
 ![Twiggy Genie desktop workspace with its cart and safety panel](docs/screenshots/desktop.png)
 
-The [mobile workspace screenshot](docs/screenshots/mobile.png) was captured in the same Playwright run. The [live Genie checkout preview](docs/screenshots/live-preview.png) was captured during a separate end-to-end Gemini test.
+The [mobile workspace](docs/screenshots/mobile.png) and [checkout preview](docs/screenshots/live-preview.png) show the public app in isolated evaluator sessions. The server-priced preview was captured before approval.
 
 Copy `.env.example` to `.env` to configure the app.
 
@@ -32,7 +32,7 @@ Copy `.env.example` to `.env` to configure the app.
 | `APP_ORIGIN` | Browser origin allowed to use the app. Must be the public HTTPS origin in production. |
 | `PORT`, `HOST`, `TRUST_PROXY_HOPS` | Listener and trusted proxy configuration. Set proxy hops to your actual proxy topology. |
 | `DATASET_DIR`, `LOCAL_DATABASE_DIR` | Official data path and local development database path. |
-| `CONFIRMATION_SECONDS`, `SIMULATION_SPEED` | Default preview lifetime is 300 seconds. Defaults to 60× simulated progression. |
+| `CONFIRMATION_SECONDS`, `SIMULATION_SPEED` | Default preview lifetime is 300 seconds. Delivery advances at 1× unless you set a higher speed for a demo. The long-running Node service accepts a custom preview lifetime. Vercel uses 300 seconds. |
 
 ## MCP
 
@@ -64,9 +64,9 @@ The MCP endpoint accepts authenticated POST requests and returns JSON over Strea
 
 [Genie conversation quality audit](docs/GENIE-QUALITY.md)
 
-The normal chat shows customer-friendly progress. Open **MCP guide** after a Genie turn to inspect tool names, outcomes and timings. The guide omits raw arguments and tool results.
+Open **Genie’s activity** in chat for the latest turn’s tool steps and outcomes. **MCP guide** shows the tool names and timings. The UI streams tool and cart updates as they arrive, then displays the completed model reply. Both activity views omit raw tool arguments and results.
 
-Open the bell in the workspace toolbar for preparation and dispatch updates, or open the cart beside it to edit quantities and review your order. Notification read status follows your account across browser sessions. The cart's safety checks show saved account preferences while the live cart loads and include any additional order restrictions when available.
+Open the bell in the workspace toolbar for preparation and dispatch updates, or open the cart beside it to edit quantities and review your order. The notification panel uses the latest 50 orders and read status follows your account across browser sessions. The cart's **Safety Shield** shows saved account preferences while the live cart loads and includes additional order restrictions when available.
 
 Open **Groups**, choose **New group order**, pick a restaurant in your delivery city, and share the invitation link. Members join with their own accounts and edit their own contributions. The roster shows who has joined, and each dish lists its contributors. Guests can leave before checkout review. Leaving clears their contributions and deactivates their membership until they rejoin with a valid invite. A group can plan while the restaurant is closed. The host reviews and gives final approval during opening hours through the existing checkout. The host can retrieve the same invitation after refresh or replace it to revoke the previous link. **Ideas for this time and weather** uses eligible open restaurants, Indian local time and a city-centre weather observation.
 
@@ -88,7 +88,9 @@ npm run eval
 
 Set `TWIGGY_LIVE_E2E=1` to enable the desktop Playwright test that uses the real provider and verifies that an order remains unplaced until approval.
 
-For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT`, `EVAL_CASE_IDS` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. Optional cost calculation uses provider prices. The original full run passed 34/40. The independent, stricter audit run passed 31/40. [Evaluation report](docs/EVALUATION.md)
+For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT`, `EVAL_CASE_IDS` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. The 26 December pre-submission run passed **31 of 40** published intents. The [evaluation report](docs/EVALUATION.md) lists dated results, each run's assertions and the reproduction command.
+
+Follow the [demo walkthrough](WALKTHROUGH.md) to rehearse a streamed recommendation, explicit checkout and an independent MCP session.
 
 ## Commerce assumptions
 
@@ -101,15 +103,15 @@ For evaluations, start a seeded service with Gemini configured. The evaluator ru
 - English and Hinglish meal requests share checkout. Profile diet, allergens and the profile budget ceiling persist across requests. Explicit order changes can revise temporary spice, delivery-time or budget preferences. Clearing the order removes temporary preferences.
 - Explore offers cuisine, price, rating, ETA, spice and diet filters. **What suits this time?** uses Indian local time and open catalogue venues.
 - **Start microphone** uses the browser speech service where supported. The transcription stays in the composer until you review and send it. **Read latest reply aloud** uses available device voices. Typing remains available when recognition or permission is unavailable.
-
-Deploy migrations before shifting traffic. Migration 002 adds the high-value challenge and the database-backed request windows and turn leases. Managed environments need app-role permissions on the two new tables. The health endpoint reports provider configuration. Actual generation is verified with the real-provider browser test and external checkout smoke test.
-
-The deployment uses Vercel Hobby and Supabase Free. The daily health schedule is configured. Free-tier inactivity, function limits and Gemini quotas can affect availability during the review period through 31 January 2027. [Supabase plans](https://supabase.com/pricing) · [Vercel function duration](https://vercel.com/docs/functions/configuring-functions/duration) · [Gemini quotas](https://ai.google.dev/gemini-api/docs/rate-limits)
-- Normal account sessions use an HTTP-only cookie and can be revoked. Evaluator sessions use per-request bearer authentication. Simulated delivery uses stored timestamps.
+- Registered sessions use a revocable HTTP-only cookie. The evaluator endpoint issues a two-hour bearer token for a freshly isolated account.
 
 ## Deployment and disclosure
 
 Vercel serves the Vite build from `dist/web` and routes API, MCP and health requests to the Express Node function. Set `DATABASE_URL`, `DATABASE_CA`, `JWT_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY` and `GENIE_MODEL` as production server variables. Seed the Supabase transaction pooler using a migration-capable connection with `DATABASE_SCHEMA=twiggy`. For application traffic use a separate role with read access to the catalogue and CRUD access to Twiggy's account, cart and order tables. `APP_ORIGIN` can pin the production URL explicitly.
+
+Apply the SQL migrations before shifting Vercel traffic. The deployed function uses the private `twiggy` schema and expects the schema to be ready. Migrations 002–005 add checkout challenges and coordination, account recovery and groups, notification read state, and inactive group membership.
+
+The health endpoint checks the catalogue and reports Gemini configuration. Use the real-provider browser test and the live checkout smoke test to verify model generation. Vercel Hobby, Supabase Free and Gemini quota limits can affect availability during the review period through 31 January 2027. The Vercel daily health schedule is configured. [Supabase plans](https://supabase.com/pricing) · [Vercel function duration](https://vercel.com/docs/functions/configuring-functions/duration) · [Gemini quotas](https://ai.google.dev/gemini-api/docs/rate-limits)
 
 The Docker image is an alternative for hosts that support a persistent Node service, HTTPS and streaming. Use `TRUST_PROXY_HOPS` for the selected host and disable proxy buffering for SSE.
 

@@ -15,11 +15,12 @@ export function orderNotices(orders: Order[]): OrderNotice[] {
   }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
 }
 
-export function WorkspaceIcon({ kind }: { kind: 'notifications' | 'cart' }) {
+export function WorkspaceIcon({ kind }: { kind: 'notifications' | 'cart' | 'shield' }) {
   return <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
     strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {kind === 'notifications' ? <><path d="M6 9a6 6 0 0 1 12 0v4l2 3H4l2-3z" /><path d="M10 20a2 2 0 0 0 4 0" /></>
-      : <><path d="M2 3h3l3 12h10l3-8H6" /><circle cx="9" cy="20" r="1" /><circle cx="18" cy="20" r="1" /></>}
+      : kind === 'cart' ? <><path d="M2 3h3l3 12h10l3-8H6" /><circle cx="9" cy="20" r="1" /><circle cx="18" cy="20" r="1" /></>
+        : <><path d="M12 22c-5-3-8-6-8-11V5l8-3 8 3v6c0 5-3 8-8 11Z" /><path d="m9 12 2 2 4-4" /></>}
   </svg>
 }
 

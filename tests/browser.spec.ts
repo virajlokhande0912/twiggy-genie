@@ -11,7 +11,7 @@ test('sign up, review a live cart and explicitly place a simulated order', async
   await page.getByLabel('City', { exact: true }).selectOption('Bengaluru')
   await page.getByLabel('Delivery address').fill('22 Demo Road')
   await page.getByRole('button', { name: 'Create account', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'What are you craving?' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'What are you craving, Anika?' })).toBeVisible()
   if (process.env.TWIGGY_LIVE_E2E !== '1') await expect(page.getByText('Genie is offline.', { exact: false })).toBeVisible()
   if (process.env.CAPTURE_SCREENSHOTS === '1') {
     await mkdir('docs/screenshots', { recursive: true })
@@ -79,6 +79,78 @@ test('sign up, review a live cart and explicitly place a simulated order', async
   }
 })
 
+test('workspace controls align across screen sizes and the hero follows the signed-in profile', async ({ page }, testInfo) => {
+  await page.goto('/')
+  const origin = new URL(page.url()).origin
+  const preferences = { city: 'Bengaluru', diet: 'veg', allergens: [] }
+  async function account(name: string) {
+    const evaluated = await page.request.post('/api/eval/token', { data: preferences })
+    expect(evaluated.ok()).toBe(true)
+    const { token } = await evaluated.json()
+    const updated = await page.request.put('/api/profile', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { ...preferences, name, address: '22 Demo Road' },
+    })
+    expect(updated.ok()).toBe(true)
+    return token as string
+  }
+  const first = await account('Nandini')
+  const second = await account('Rahul Sharma')
+  const authenticate = (token: string) => page.context().addCookies([{ name: 'twiggy_session', value: token, url: origin, httpOnly: true }])
+  await authenticate(second)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'What are you craving, Rahul Sharma?' })).toBeVisible()
+  const bell = page.getByRole('button', { name: 'Notifications, 0 unread' })
+  const cart = page.getByRole('button', { name: 'Cart, 0 items' })
+  const mic = page.getByRole('button', { name: 'Start microphone' })
+  const send = page.getByRole('button', { name: 'Send message' })
+  await expect(bell).toBeVisible()
+  const widths = testInfo.project.name === 'mobile' ? [320, 393] : [900, 1440]
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 850 })
+    const header = (await page.locator('.topbar').boundingBox())!
+    const title = (await page.locator('.workspace-label').boundingBox())!
+    const bellBox = (await bell.boundingBox())!
+    const cartBox = (await cart.boundingBox())!
+    expect(bellBox.x).toBeGreaterThan(title.x + title.width)
+    expect(cartBox.x - bellBox.x - bellBox.width).toBe(8)
+    expect(cartBox.y).toBe(bellBox.y)
+    expect(header.x + header.width - cartBox.x - cartBox.width).toBeLessThanOrEqual(30)
+    expect(header.x + header.width).toBeGreaterThan(cartBox.x + cartBox.width)
+    const micBox = (await mic.boundingBox())!
+    const sendBox = (await send.boundingBox())!
+    const icon = (await mic.locator('svg').boundingBox())!
+    expect([micBox.width, micBox.height, micBox.y]).toEqual([sendBox.width, sendBox.height, sendBox.y])
+    expect([icon.width, icon.height]).toEqual([20, 20])
+    expect(Math.abs(icon.x + icon.width / 2 - micBox.x - micBox.width / 2)).toBeLessThan(1)
+    expect(Math.abs(icon.y + icon.height / 2 - micBox.y - micBox.height / 2)).toBeLessThan(1)
+  }
+  await bell.click()
+  const notices = page.getByRole('dialog', { name: 'Notifications' })
+  await expect(notices).toBeVisible()
+  await notices.getByRole('button', { name: 'Close notifications' }).click()
+  await cart.click()
+  const drawer = page.getByRole('dialog', { name: 'Your cart' })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: 'Close cart' }).click()
+  if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await authenticate(first)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'What are you craving, Nandini?' })).toBeVisible()
+  for (const name of ['   ', undefined]) {
+    const unavailableName = async (route: import('@playwright/test').Route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), name } })
+    }
+    await page.route('**/api/profile', unavailableName)
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'What are you craving?', exact: true })).toBeVisible()
+    await page.unroute('**/api/profile', unavailableName)
+  }
+})
+
 test('saved safety checks render while the cart and live connection are still loading', async ({ page }, testInfo) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'New to Twiggy? Create an account' }).click()
@@ -91,7 +163,7 @@ test('saved safety checks render while the cart and live connection are still lo
   await page.getByLabel('Default budget').fill('425')
   await page.getByLabel('Delivery address').fill('22 Demo Road')
   await page.getByRole('button', { name: 'Create account', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'What are you craving?' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'What are you craving, Profile Tester?' })).toBeVisible()
   await page.route('**/api/live', route => route.abort())
   await page.route('**/api/cart', () => { /* Keep this request pending to check initial rendering. */ })
   await page.reload()
@@ -410,14 +482,14 @@ test('customer can find, edit, approve and track an order, then delete the chat 
   await erase.click()
   await page.getByRole('button', { name: 'Delete chat', exact: true }).click()
   await expect(erase).toHaveCount(0)
-  await expect(page.getByRole('heading', { name: 'What are you craving?' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'What are you craving, Customer?' })).toBeVisible()
   await page.reload()
   await expect(erase).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign out' }).click()
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'What are you craving?' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'What are you craving, Customer?' })).toBeVisible()
   await expect(erase).toHaveCount(0)
   expect(await (await page.request.get('/api/orders')).json()).toHaveLength(1)
 })

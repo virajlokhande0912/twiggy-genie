@@ -680,6 +680,7 @@ function App() {
       setProfile(null); history.replaceState(null, '', location.pathname); setRoute('')
     }} />
 
+  const profileName = profile.name?.trim() ?? ''
   return <div className="workspace">
     <aside className={`sidebar ${menuOpen ? 'menu-open' : ''}`}>
       <Brand /><button className="new-chat" disabled={thinking} onClick={() => { reset(); setMenuOpen(false) }}><span>＋</span> New chat</button>
@@ -691,11 +692,12 @@ function App() {
         <button className="delete-chat" disabled={thinking || deleting} aria-label={'Delete chat: ' + item.title} title="Delete chat"
           onClick={() => setDeleteTarget(item)}>×</button>
       </div>) : <p>Your conversations appear here.</p>}</div>
-      <div className="account"><span>{profile.name.slice(0, 1).toUpperCase()}</span><div><b>{profile.name}</b><small>{profile.city}</small></div><button aria-label="Sign out" title="Sign out" onClick={() => void logout()}>↗</button></div>
+      <div className="account"><span>{profileName.slice(0, 1).toUpperCase()}</span><div><b>{profileName}</b><small>{profile.city}</small></div><button aria-label="Sign out" title="Sign out" onClick={() => void logout()}>↗</button></div>
     </aside>
     <main className="main">
       <header className="topbar">
         <button className="icon mobile-only" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button>
+        <div className="workspace-label"><b>{tab === 'Genie' ? 'Genie workspace' : tab}</b><small>⌖ {profile.city}, India</small></div>
         <div className="workspace-actions">
           <button className="icon workspace-action" aria-label={notificationsLoaded ? `Notifications, ${unread} unread` : 'Notifications, loading'} aria-haspopup="dialog"
             onClick={event => openPanel('notifications', event.currentTarget)}>
@@ -706,7 +708,6 @@ function App() {
             <WorkspaceIcon kind="cart" />{itemCount > 0 && <span className="action-count" aria-hidden="true">{itemCount}</span>}
           </button>
         </div>
-        <div className="workspace-label"><b>{tab === 'Genie' ? 'Genie workspace' : tab}</b><small>⌖ {profile.city}, India</small></div>
       </header>
       {error && !panel && <div className="banner error" role="alert">{error}<button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
       {!liveConnected && <div className="banner" role="status">Reconnecting live updates…</div>}
@@ -719,7 +720,7 @@ function App() {
       {tab === 'Genie' && <div className="chat">
         <div className="chat-scroll">
           {!messages.length && <>
-            <section className="hero"><div className="hero-content"><p className="eyebrow">YOUR AI FOOD COMPANION</p><h1>What are you<br />craving?</h1><p>Tell Genie what sounds good. It’ll find dishes in {profile.city} that fit your preferences.</p></div></section>
+            <section className="hero"><div className="hero-content"><p className="eyebrow">YOUR AI FOOD COMPANION</p><h1>What are you<br />craving{profileName ? `, ${profileName}` : ''}?</h1><p>Tell Genie what sounds good. It’ll find dishes in {profile.city} that fit your preferences.</p></div></section>
             <div className="starter-title"><span>✦</span><h2>Try asking Genie</h2></div>
             <div className="starters">{starters.map(item => <button key={item.label} onClick={() => void send(item.text)} disabled={thinking || ready === false}>
               <span>{item.icon}</span><b>{item.label}</b><small>↗</small></button>)}</div>
@@ -747,12 +748,16 @@ function App() {
               onClick={() => voice.speak(messages.findLast(message => message.role === 'assistant')?.content ?? '')}
               aria-label={voice.speaking ? 'Stop reading reply' : 'Read latest reply aloud'}>{voice.speaking ? '■' : '♫'}</button>}
           <input aria-label="Ask Genie" placeholder="Ask Genie to find your next meal…" maxLength={2000} value={prompt} readOnly={voice.status !== 'idle'} onChange={event => setPrompt(event.target.value)} />
-          <button className="composer-voice" type="button" onClick={() => {
+          <button className="primary composer-mic" type="button" onClick={() => {
             if (voice.status === 'idle') voiceBase.current = prompt
             voice.listen()
           }} disabled={thinking || voice.status === 'processing'}
             aria-label={voice.status === 'listening' ? 'Stop microphone' : 'Start microphone'} aria-pressed={voice.status === 'listening'}>
-            <span className="microphone-mark" aria-hidden="true" />
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v2m-3 0h6" />
+            </svg>
           </button>
           <button className="primary" aria-label="Send message" disabled={thinking || voice.status !== 'idle' || !prompt.trim()}>↑</button>
         </form>

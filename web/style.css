@@ -12,13 +12,10 @@ dialog{width:min(520px,calc(100vw - 30px));max-height:87dvh;background:#fffaf8;b
 @media(max-width:430px){.starters{grid-template-columns:1fr}.starters button{min-height:41px}.hero-content{padding:22px}.cart-panel{padding:15px}.content-page{padding:20px 13px}}
 .voice-status{display:block;margin:0 clamp(1rem,4vw,2.5rem) .2rem;color:var(--muted)}
 .composer .composer-voice{flex:0 0 auto;border:1px solid var(--border);background:transparent;font-size:1rem}
-.composer .composer-voice[aria-pressed=true]{color:#9d281d;border-color:currentColor}
 
 .brand img { display: block; border-radius: 11px; flex: none; }
-.composer .microphone-mark { position: relative; display: block; width: 10px; height: 15px; border: 2px solid currentColor; border-radius: 8px; margin: auto; color: #69408b; }
-.microphone-mark::before { content: ''; position: absolute; left: -5px; top: 4px; width: 16px; height: 13px; border: 2px solid currentColor; border-top: 0; border-radius: 0 0 10px 10px; }
-.microphone-mark::after { content: ''; position: absolute; left: 2px; top: 16px; width: 2px; height: 4px; background: currentColor; }
-.composer-voice[aria-pressed=true] .microphone-mark { color: #9d281d; }
+.composer .composer-mic { background: var(--wash); color: var(--purple); }
+.composer-mic:active:not(:disabled), .composer-mic[aria-pressed=true] { background: var(--purple); color: white; }
 .composer button { flex: 0 0 auto; }
 .message .message-markdown p { white-space: normal; margin: 0 0 .65em; }
 .message-markdown > :last-child { margin-bottom: 0 !important; }
@@ -48,8 +45,9 @@ dialog{width:min(520px,calc(100vw - 30px));max-height:87dvh;background:#fffaf8;b
 .recent-chat > button:first-child {min-width:0;flex:1}
 .recent-chat > .delete-chat {flex:0 0 27px;width:27px;padding:5px;text-align:center;font-size:16px}
 .topbar { justify-content: flex-start; gap: 16px; }
-.topbar .workspace-actions { display: flex; flex: none; gap: 8px; }
+.topbar .workspace-actions { display: flex; flex: none; gap: 8px; margin-inline-start: auto; }
 .workspace-label { min-width: 0; }
+.hero h1 { overflow-wrap: anywhere; }
 .workspace-action { position: relative; display: grid; place-items: center; width: 42px; height: 42px; flex: none; }
 .action-count { position: absolute; top: -4px; right: -4px; min-width: 18px; padding: 1px 4px; border-radius: 10px; background: #583583; color: white; border: 1px solid white; font-size: 10px; font-weight: 800; text-align: center; }
 .workspace-panel { position: fixed; inset: 0 auto 0 0; margin: 0; width: min(100vw, 390px); height: 100dvh; max-height: none; border-radius: 0 17px 17px 0; overflow-y: auto; }

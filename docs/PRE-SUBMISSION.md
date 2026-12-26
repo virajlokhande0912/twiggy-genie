@@ -23,10 +23,10 @@ Audit date 26 December 2026. Production build `1769479` was Ready on Vercel and 
 
 ## Known limits
 
-- One screenshot attempt hit a Gemini provider rate limit after catalogue discovery. The live Genie and SDK checkout probes had already passed separately. The final review screenshot uses deterministic catalogue checkout. The guide includes that fallback for a live demo.
+- One screenshot attempt hit a Gemini provider rate limit after catalogue discovery. The live Genie and SDK checkout probes had already passed separately. The final review screenshot uses deterministic catalogue checkout, which is also available for a live demo.
 - The official catalogue cannot answer some requests exactly. The report distinguishes those cases from provider interruptions and application failures. Private grading inputs and scores were unavailable.
 - Voice controls were tested with browser speech fixtures. Physical microphone input and audible playback were outside the verified scope. The deployed password-recovery request returned HTTP 503 `RESET_UNAVAILABLE`. The reset flow passed locally with controlled email delivery.
 - Orders, payments and restaurant fulfilment are simulated. Allergen data does not establish kitchen cross-contact safety. Delivery estimates without coordinates use the city’s catalogue centre.
 - Availability during judging through 31 January 2027 remains subject to Vercel, Supabase and Gemini quotas and service conditions.
 
-Rehearse the [five-minute walkthrough](../WALKTHROUGH.md), consult the [architecture](../ARCHITECTURE.md), and use the [submission links](../SUBMISSION.md).
+Rehearse the [MCP client commands](../README.md#mcp), consult the [architecture](../ARCHITECTURE.md), and use the [submission links](../SUBMISSION.md).

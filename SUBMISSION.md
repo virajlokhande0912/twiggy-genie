@@ -14,7 +14,7 @@ Final verification and remaining limitations — [Pre-submission audit](docs/PRE
 
 The optimization release passed **34 of 40 published intents**, up from **31 of 40** in the pre-submission run under the same assertions. [Dated results and per-case evidence](docs/EVALUATION.md#optimization-release-run)
 
-Five-minute demonstration and preparation — [Walkthrough](WALKTHROUGH.md).
+Live demonstration setup and external client commands — [README](README.md#mcp).
 
 ## Project description
 

@@ -20,10 +20,10 @@ function editable(group: Group) {
 
 export async function memberGroup(sql: Sql, groupId: string, userId: string, lock = false) {
   const [group] = await sql.query<Group>(`SELECT g.* FROM order_groups g JOIN order_group_members m
-    ON m.group_id=g.id AND m.user_id=$2 WHERE g.id=$1${lock ? ' FOR UPDATE OF g' : ''}`, [groupId, userId])
+    ON m.group_id=g.id AND m.user_id=$2 AND m.left_at IS NULL WHERE g.id=$1${lock ? ' FOR UPDATE OF g' : ''}`, [groupId, userId])
   if (!group) throw missing()
   // A concurrent leave can commit while the caller waits for the group row lock.
-  if (lock && !(await sql.query('SELECT 1 FROM order_group_members WHERE group_id=$1 AND user_id=$2', [groupId, userId])).length) {
+  if (lock && !(await sql.query('SELECT 1 FROM order_group_members WHERE group_id=$1 AND user_id=$2 AND left_at IS NULL', [groupId, userId])).length) {
     throw missing()
   }
   return group
@@ -32,7 +32,7 @@ export async function validateGroup(sql: Sql, group: Group, now: Date, lockProfi
   const venue = await restaurantById(sql, group.restaurant_id)
   if (!venue.is_open) throw new Problem('GROUP_RESTAURANT', 'This restaurant is unavailable for group orders.', 409)
   if (!allowClosed && !isOpen(venue, now)) throw new Problem('RESTAURANT_CLOSED', 'The group restaurant is closed.', 409)
-  const members = await sql.query<Member>('SELECT user_id,items FROM order_group_members WHERE group_id=$1 ORDER BY user_id', [group.id])
+  const members = await sql.query<Member>('SELECT user_id,items FROM order_group_members WHERE group_id=$1 AND left_at IS NULL ORDER BY user_id', [group.id])
   const profiles = new Map<string, Profile>()
   for (const member of members) {
     profiles.set(member.user_id, await getProfile(sql, member.user_id, lockProfiles))
@@ -79,7 +79,7 @@ export class Groups {
   async list(id: string) {
     return this.db.query(`SELECT g.id,r.name AS restaurant,g.placed_at IS NOT NULL AS placed
       FROM order_group_members m JOIN order_groups g ON g.id=m.group_id JOIN restaurants r ON r.id=g.restaurant_id
-      WHERE m.user_id=$1 ORDER BY g.created_at DESC LIMIT 20`, [id])
+      WHERE m.user_id=$1 AND m.left_at IS NULL ORDER BY g.created_at DESC LIMIT 20`, [id])
   }
   async create(id: string, restaurantId: string) {
     return this.db.transaction(async sql => {
@@ -109,12 +109,13 @@ export class Groups {
         throw invalidInvite()
       }
       if (group.expired) throw new Problem('EXPIRED_INVITE', 'This invitation has expired. Ask the group host for a fresh link.', 410)
-      const existing = await sql.query('SELECT 1 FROM order_group_members WHERE group_id=$1 AND user_id=$2', [group.id,userId])
+      const existing = await sql.query('SELECT 1 FROM order_group_members WHERE group_id=$1 AND user_id=$2 AND left_at IS NULL', [group.id,userId])
       if (existing.length) return { id: group.id }
       editable(group)
-      const [capacity] = await sql.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM order_group_members WHERE group_id=$1', [group.id])
+      const [capacity] = await sql.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM order_group_members WHERE group_id=$1 AND left_at IS NULL', [group.id])
       if (capacity.count >= 15) throw new Problem('GROUP_FULL', 'This group already has 15 members.', 409)
-      await sql.query('INSERT INTO order_group_members(group_id,user_id) VALUES($1,$2)', [group.id,userId])
+      await sql.query(`INSERT INTO order_group_members(group_id,user_id) VALUES($1,$2)
+        ON CONFLICT (group_id,user_id) DO UPDATE SET left_at=NULL`, [group.id,userId])
       await validateGroup(sql, group, this.now(), false, true)
       await sql.query('UPDATE order_groups SET version=version+1 WHERE id=$1', [group.id])
       return { id: group.id }
@@ -126,7 +127,7 @@ export class Groups {
       const venue = await restaurantById(sql, group.restaurant_id)
       const members = await sql.query<Member & { name: string }>(`
         SELECT m.user_id,m.items,u.name FROM order_group_members m JOIN users u ON u.id=m.user_id
-        WHERE m.group_id=$1 ORDER BY (m.user_id=$2) DESC,u.name,m.user_id`, [groupId, group.host_id])
+        WHERE m.group_id=$1 AND m.left_at IS NULL ORDER BY (m.user_id=$2) DESC,u.name,m.user_id`, [groupId, group.host_id])
       const contributions = new Map<string, { quantity: number; mine: number; contributors: { memberId: string; quantity: number }[] }>()
       for (const member of members) for (const item of member.items) {
         const line = contributions.get(item.dishId) ?? { quantity: 0, mine: 0, contributors: [] }
@@ -150,14 +151,15 @@ export class Groups {
       const group = await memberGroup(sql, groupId, userId, true)
       if (group.host_id === userId) throw new Problem('GROUP_HOST_CANNOT_LEAVE', 'The host must remain in the group.', 403)
       editable(group)
-      await sql.query('DELETE FROM order_group_members WHERE group_id=$1 AND user_id=$2', [groupId, userId])
+      await sql.query(`UPDATE order_group_members SET left_at=now(),items='[]'::jsonb
+        WHERE group_id=$1 AND user_id=$2 AND left_at IS NULL`, [groupId, userId])
       await sql.query('UPDATE order_groups SET version=version+1 WHERE id=$1', [groupId])
     })
   }
   async menu(userId: string, groupId: string, page: number) {
     return this.db.transaction(async sql => {
       const group = await memberGroup(sql, groupId, userId, true)
-      const users = await sql.query<{ user_id: string }>('SELECT user_id FROM order_group_members WHERE group_id=$1', [groupId])
+      const users = await sql.query<{ user_id: string }>('SELECT user_id FROM order_group_members WHERE group_id=$1 AND left_at IS NULL', [groupId])
       let constraints: Constraints = {}
       const viewer = await getProfile(sql, userId)
       for (const row of users) {
@@ -176,13 +178,13 @@ export class Groups {
       const group = await memberGroup(sql, groupId, userId, true)
       editable(group)
       if ('version' in change && change.version !== group.version) throw new Problem('STALE_GROUP', 'The shared cart changed. Refresh before editing it.', 409)
-      const [member] = await sql.query<Member>('SELECT items FROM order_group_members WHERE group_id=$1 AND user_id=$2', [groupId,userId])
+      const [member] = await sql.query<Member>('SELECT items FROM order_group_members WHERE group_id=$1 AND user_id=$2 AND left_at IS NULL', [groupId,userId])
       const previous = member.items.find(line => line.dishId === dishId)?.quantity ?? 0
       const quantity = 'delta' in change ? previous + change.delta : change.quantity
       if (quantity < 0 || quantity > 20) throw new Problem('QUANTITY_LIMIT', 'Choose between zero and 20 servings from your contribution.', 409)
       const items = member.items.filter(line => line.dishId !== dishId)
       if (quantity) items.push({ dishId, quantity })
-      await sql.query('UPDATE order_group_members SET items=$3 WHERE group_id=$1 AND user_id=$2', [groupId,userId,JSON.stringify(items)])
+      await sql.query('UPDATE order_group_members SET items=$3 WHERE group_id=$1 AND user_id=$2 AND left_at IS NULL', [groupId,userId,JSON.stringify(items)])
       if (quantity > previous) await validateGroup(sql, group, this.now(), false, true)
       await sql.query('UPDATE order_groups SET version=version+1 WHERE id=$1', [groupId])
     })

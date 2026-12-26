@@ -337,6 +337,7 @@ test('a group invite connects independent browser accounts and keeps approval wi
     await guest.page.getByRole('button', { name: 'Leave group', exact: true }).click()
     await guest.page.getByRole('button', { name: 'Confirm leave' }).click()
     await expect(host.page.getByRole('status').filter({ hasText: 'Guest left.' })).toBeVisible()
+    expect((await guest.page.request.get('/api/groups/' + id)).status()).toBe(404)
     await expect(host.page.getByText('Total ₹0', { exact: true })).toBeVisible()
     await guest.page.goto(shared)
     await guest.page.getByRole('button', { name: 'Join group' }).click()

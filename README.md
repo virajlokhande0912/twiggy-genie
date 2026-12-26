@@ -88,7 +88,7 @@ npm run eval
 
 Set `TWIGGY_LIVE_E2E=1` to enable the desktop Playwright test that uses the real provider and verifies that an order remains unplaced until approval.
 
-For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT`, `EVAL_CASE_IDS` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. The 26 December pre-submission run passed **31 of 40** published intents. The [evaluation report](docs/EVALUATION.md) lists dated results, each run's assertions and the reproduction command.
+For evaluations, start a seeded service with Gemini configured. The evaluator runs the 40 official cases by default and supports `EVAL_BASE_URL`, `EVAL_LIMIT`, `EVAL_START_AT`, `EVAL_CASE_IDS` and `EVAL_MIN_INTERVAL_MS`. It checks cart and order state and writes dated JSON and Markdown reports under `reports/`. The optimization release passed **34 of 40** published intents, up from **31 of 40** in the pre-submission run. The [evaluation report](docs/EVALUATION.md#optimization-release-run) includes per-case evidence, remaining catalogue limits and the reproduction command.
 
 Follow the [demo walkthrough](WALKTHROUGH.md) to rehearse a streamed recommendation, explicit checkout and an independent MCP session.
 

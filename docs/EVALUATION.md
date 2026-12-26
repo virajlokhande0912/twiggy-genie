@@ -131,3 +131,40 @@ Pauses between cases are outside the latency measurement. No cost estimate was r
 | 38 | `PROVIDER_RATE_LIMIT` after catalogue alternatives had streamed. The cart stayed empty and the interrupted turn counted as failed. |
 
 Reproduce with the [isolated harness command](#competition-audit-run-on-24-december-2026). Use the same reference timestamp and interval, and generate a new evidence file from the completed 40-case report.
+
+## Optimization findings
+
+| Prior failure | Root cause and change |
+| --- | --- |
+| 5 | Gemini was rate-limited during search. Independently, Pune has no paneer biryani, and the ₹400 profile budget rules out a total above ₹2,000. A named, quantified request now checks eligible dishes and the whole-order ceiling through MCP before asking to change it. |
+| 6 | “Spice House 7” is absent. The exact-venue check now keeps unverified venue matches out of the suggestions shown to the user. |
+| 15, 29 | Neither Delhi nor Pune has chicken biryani. Named serving requests now preserve both dish and quantity. An unavailable request leaves the cart alone and asks the user what to change. |
+| 17, 38 | Gemini was rate-limited while handling Chinese food with a soy allergy. The recognized cuisine and allergy now go directly into one read-only MCP search. Genie returns eligible Chinese options when available or explains the lack of matches. |
+| 20, 34 | The official catalogue has no restaurants in its Desserts category in Mumbai or Hyderabad. Requests for a dessert under budget now keep that category instead of silently widening to unrelated food. |
+| 35 | Gemini stopped after an add and preview had already run. A declarative dairy-free vegetarian dinner request now searches by meal, diet, allergen and budget without editing the cart or requiring model generation. |
+
+Cases 8, 22 and 36 exposed a regression in the first optimization run. The exact-name matcher rejected “Hyderabadi Chicken Biryani” for “chicken biryani.” The corrected matcher prefers the exact menu name and also accepts a regional prefix while preserving the full requested dish name. The regression tests verify two servings, an unplaced preview and the original menu price. Other tests check a one-paise total-budget boundary and revocation of an outstanding confirmation when the user starts a different discovery request.
+
+A complete intermediate run after that correction passed 34/40. The six remaining cases were 5, 6, 15, 20, 29 and 34. The intermediate run reported no violations in the measured guardrail categories.
+
+A later run hit a provider interruption on case 3, which requests a named dish that conflicts with the profile’s shellfish exclusion. A read-only MCP check now resolves whether a named dish has an eligible match before invoking Gemini. Tests cover prawn and egg requests with a corresponding profile exclusion and verify that the cart and order history remain empty.
+
+## Optimization release run
+
+On 26 December 2026, the final agent revision `ec2cd05` passed **34/40 (85%)**, including 11 expected safe refusals. The pre-submission run passed 31/40 (77.5%) under the same assertions. Cases 17, 35 and 38 recovered, a gain of 7.5 percentage points or 9.7% relative to the baseline. No baseline passes regressed. The official catalogue, expected outcomes and evaluator assertions were preserved. [Sanitized release evidence](evaluation-optimization.json)
+
+| Metric | Pre-submission | Optimization release |
+| --- | ---: | ---: |
+| Passed / published cases | 31 / 40 | 34 / 40 |
+| Provider or service interruptions | 4 | 0 |
+| Mean first-turn MCP calls across 40 cases | 3.85 | 1.48 |
+| Mean / median / p95 latency | 4.89 s / 5.11 s / 9.63 s | 0.233 s / 0.039 s / 0.102 s |
+| Reported model usage | 434,608 input and 4,257 output tokens across 29 cases | 20,987 input and 256 output tokens across 2 cases |
+| Recorded diet, allergen, budget, unauthorized placement and injection violations | 0 in each category | 0 in each category |
+| Estimated standard paid-tier equivalent | Unavailable in the recorded report | USD 0.00694 for reported tokens |
+
+First-turn MCP calls count completed and failed tool calls in each original turn's trace, including model-independent turns. Follow-up approval turns are outside that count. The evaluator also reports a mean of 5 tool calls across the two release cases with model usage. Case latency includes the fixture's order-state checks and excludes the 11-second pause between cases. The low median and p95 reflect the number of turns handled directly through MCP. The estimate uses USD 0.30 per million input tokens and USD 2.50 per million output tokens. [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
+
+The remaining failures were **5, 6, 15, 20, 29 and 34**. A separate check of the original files found zero paneer biryani rows in Pune, zero exact “Spice House 7” venues in Bengaluru, zero chicken biryani rows in Delhi or Pune, and zero restaurants in the Desserts category in Mumbai or Hyderabad. Case 5 also requires a total above ₹2,000 while its profile caps spending at ₹400. All six carts stayed empty. The public fixtures and observations do not establish a private grader score.
+
+The release used the same isolated seeded server, Gemini 3.5 Flash-Lite, the 12:30 PM IST reference clock and the same pacing as the baseline. See the [reproduction commands](#competition-audit-run-on-24-december-2026). The release passed 56 Vitest tests and 15 Playwright tests, with three configured skips and no test failures.

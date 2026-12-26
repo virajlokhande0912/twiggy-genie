@@ -469,6 +469,44 @@ describe('customer experience regressions', () => {
     expect((await resumed.order(id, placed.id)).timeline.map(x => x.status)).toEqual(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'])
   })
 
+  it('stores reached notification milestones once for the order owner and returns reads in the live stream', async () => {
+    const token = await user()
+    const outsider = await user()
+    await add(token)
+    const placed = (await place(token, (await preview(token)).data.confirmationId)).data
+    const path = `/api/orders/${placed.id}/notifications/`
+    const mark = (kind: string, bearer: string) => request(path + kind + '/read', 'PUT', {}, bearer)
+    try {
+      expect((await mark('PREPARATION_COMPLETE', token)).status).toBe(404)
+      expect((await mark('DELIVERED', token)).status).toBe(400)
+      now = new Date(placed.tracking.readyAt)
+      expect((await mark('PREPARATION_COMPLETE', outsider)).status).toBe(404)
+      expect((await mark('OUT_FOR_DELIVERY', token)).status).toBe(404)
+      expect((await mark('PREPARATION_COMPLETE', token)).status).toBe(204)
+      expect((await mark('PREPARATION_COMPLETE', token)).status).toBe(204)
+      now = new Date(placed.tracking.dispatchAt)
+      const snapshot = async (bearer: string) => {
+        const response = await fetch(base + '/api/live', { headers: { Authorization: 'Bearer ' + bearer } })
+        const reader = response.body!.getReader()
+        try {
+          const decoder = new TextDecoder()
+          let frame = ''
+          while (!frame.includes('\n\n')) {
+            const { value, done } = await reader.read()
+            if (done) throw new Error('No live snapshot')
+            frame += decoder.decode(value, { stream: true })
+          }
+          return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6))
+        } finally { await reader.cancel() }
+      }
+      const owner = await snapshot(token)
+      expect(owner.notificationReads).toEqual([placed.id + ':PREPARATION_COMPLETE'])
+      expect(owner.orders[0].milestones.map((step: { kind: string }) => step.kind))
+        .toEqual(['PREPARATION_COMPLETE', 'OUT_FOR_DELIVERY'])
+      expect(await snapshot(outsider)).toMatchObject({ notificationReads: [], orders: [] })
+    } finally { now = midday }
+  })
+
   it('handles customer recommendations and exact checkout phrases without a model or silent cart changes', async () => {
     const token = await user({ budget: 1200, allergens: ['peanut'] })
     for (const [text, check] of [

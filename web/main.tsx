@@ -8,6 +8,7 @@ import { useVoice } from './voice'
 import Markdown from 'react-markdown'
 import { GroupPage } from './group'
 import { useOrderNotices } from './order-notices'
+import { orderNotices, WorkspaceIcon, WorkspacePanel, type OrderNotice } from './workspace-panels'
 import './style.css'
 
 type Dish = ReturnType<typeof dishCard>
@@ -138,40 +139,44 @@ function RecommendationCards({ rows, add, busy }: { rows: Match[]; add: (dish: D
     {row.dishes.slice(0, 2).map(dish => <DishRow key={dish.id} dish={dish} add={add} busy={busy || !row.open} />)}
   </article>)}</div>
 }
-function CartPanel({ cart, edit, onReview, busy, onClose }: {
-  cart: Cart | null; edit: (edit: Edit) => void; onReview: () => void; busy: boolean; onClose?: () => void
+function CartPanel({ cart, profile, unavailable, edit, onReview, busy, inDrawer }: {
+  cart: Cart | null; profile: Profile; unavailable: boolean; edit: (edit: Edit) => void; onReview: () => void; busy: boolean; inDrawer?: boolean
 }) {
-  return <aside className="cart-panel" aria-label="Your cart">
-    <div className="panel-title"><span className="icon-box">▤</span><div><h2>Your cart</h2><small>{cart?.restaurant?.name ?? 'Ready when you are'}</small></div>
-      {onClose && <button className="icon mobile-only" aria-label="Close cart" onClick={onClose}>×</button>}
-    </div>
-    {cart?.items.length ? <>
+  const current = cart && cart.profileVersion >= profile.profile_version ? cart : null
+  const safety = current?.safety
+  const budget = safety ? safety.maxBudgetPaise : profile.budget_paise
+  return <aside className="cart-panel" aria-label={inDrawer ? undefined : 'Your cart'}>
+    {!inDrawer && <div className="panel-title"><span className="icon-box"><WorkspaceIcon kind="cart" /></span>
+      <div><h2>Your cart</h2><small>{cart?.restaurant?.name ?? 'Ready when you are'}</small></div>
+    </div>}
+    {inDrawer && cart?.restaurant && <p className="cart-restaurant">{cart.restaurant.name}</p>}
+    {!cart ? <p role="status">{unavailable ? 'Cart details are unavailable. Waiting for live updates…' : 'Loading your cart…'}</p> : cart.items.length ? <>
       <div className="cart-lines">{cart.items.map(item => <article key={item.id} className="cart-line">
         <div><b>{item.name}</b><small>{rupees(item.pricePaise)} each</small></div>
         <div className="quantity">
-          <button aria-label={`Decrease ${item.name}`} disabled={busy} onClick={() => edit(item.quantity === 1
+          <button aria-label={`Decrease ${item.name}`} disabled={busy || Boolean(cart.groupId)} onClick={() => edit(item.quantity === 1
             ? { operation: 'remove', dishId: item.id } : { operation: 'set', dishId: item.id, quantity: item.quantity - 1 })}>−</button>
           <span>{item.quantity}</span>
-          <button aria-label={`Increase ${item.name}`} disabled={busy || item.quantity === 20} onClick={() => edit({ operation: 'set', dishId: item.id, quantity: item.quantity + 1 })}>＋</button>
+          <button aria-label={`Increase ${item.name}`} disabled={busy || Boolean(cart.groupId) || item.quantity === 20} onClick={() => edit({ operation: 'set', dishId: item.id, quantity: item.quantity + 1 })}>＋</button>
         </div>
+        {!cart.groupId && <button className="text-button" aria-label={`Remove ${item.name}`} disabled={busy}
+          onClick={() => edit({ operation: 'remove', dishId: item.id })}>Remove</button>}
       </article>)}</div>
       <button className="text-button" disabled={busy} onClick={() => edit({ operation: 'clear' })}>Clear cart</button>
       <Breakdown cart={cart} />
-      <button className="primary review" disabled={busy || Boolean(cart.safety.issues.length)} onClick={onReview}>Review order <span>→</span></button>
+      <button className="primary review" disabled={busy || !current || Boolean(safety?.issues.length)} onClick={onReview}>Review order <span>→</span></button>
     </> : <div className="cart-empty"><span aria-hidden="true">♢</span><b>Your cart is empty</b><p>Add a dish from Explore or ask Genie for a recommendation.</p></div>}
     <div className="safety"><h3><span>◇</span> Safety checks</h3>
-      {cart && <>
-        <dl><div><dt>Diet</dt><dd>{cart.safety.diet}</dd></div>
-          <div><dt>Allergens excluded</dt><dd>{cart.safety.allergens.join(', ') || 'None selected'}</dd></div>
-          <div><dt>Budget limit</dt><dd>{cart.safety.maxBudgetPaise == null ? 'None set' : rupees(cart.safety.maxBudgetPaise)}</dd></div>
-          <div><dt>Estimated delivery</dt><dd>{cart.etaMinutes == null ? '—' : `${cart.etaMinutes} min`}</dd></div>
-          {cart.etaMinutes !== null && <small>{cart.etaLocation === 'city-centre' ? 'Approximate from city centre' : 'Based on provided coordinates'}</small>}
-          {(cart.safety.minSpice !== undefined || cart.safety.maxSpice !== undefined) &&
-            <div><dt>Spice range</dt><dd>{cart.safety.minSpice ?? 0}–{cart.safety.maxSpice ?? 5}/5</dd></div>}
+        <dl><div><dt>Diet</dt><dd>{safety?.diet ?? profile.diet}</dd></div>
+          <div><dt>Allergens excluded</dt><dd>{(safety?.allergens ?? profile.allergens).join(', ') || 'None selected'}</dd></div>
+          <div><dt>Budget limit</dt><dd>{budget == null ? 'None set' : rupees(budget)}</dd></div>
+          <div><dt>Estimated delivery</dt><dd>{current?.etaMinutes == null ? '—' : `${current.etaMinutes} min`}</dd></div>
+          {safety && (safety.minSpice !== undefined || safety.maxSpice !== undefined) &&
+            <div><dt>Spice range</dt><dd>{safety.minSpice ?? 0}–{safety.maxSpice ?? 5}/5</dd></div>}
         </dl>
-        {cart.safety.issues.map(issue => <p className="error" key={issue.code}>{issue.message}</p>)}
-        <p>{cart.safety.allergyNotice}</p>
-      </>}
+        {current && current.etaMinutes !== null && <small>{current.etaLocation === 'city-centre' ? 'Approximate from city centre' : 'Based on provided coordinates'}</small>}
+        {safety?.issues.map(issue => <p className="error" key={issue.code}>{issue.message}</p>)}
+        {safety && <p>{safety.allergyNotice}</p>}
     </div>
     <div className="cart-foot"><i /> Simulated delivery · No payment collected</div>
   </aside>
@@ -417,6 +422,7 @@ function App() {
   const navigate = (next: string) => { if (readRoute() !== next) location.hash = next; setRoute(next) }
   const setTab = (label: Tab) => navigate(tabs.find(item => item.label === label)!.route)
   const [cart, setCart] = useState<Cart | null>(null)
+  const [cartUnavailable, setCartUnavailable] = useState(false)
   const [orders, setOrders] = useState<Order[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [deleteTarget, setDeleteTarget] = useState<Conversation>()
@@ -432,7 +438,11 @@ function App() {
   const [thinking, setThinking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [cartOpen, setCartOpen] = useState(false)
+  const [panel, setPanel] = useState<'cart' | 'notifications'>()
+  const panelTrigger = useRef<HTMLButtonElement | null>(null)
+  const [notificationReads, setNotificationReads] = useState<string[]>([])
+  const [notificationsLoaded, setNotificationsLoaded] = useState(false)
+  const [markingNotice, setMarkingNotice] = useState<string>()
   const [preview, setPreview] = useState<Preview | null>(null)
   const [previewSource, setPreviewSource] = useState<'manual' | 'genie'>('manual')
   const [highStep, setHighStep] = useState(false)
@@ -444,10 +454,28 @@ function App() {
   const bottom = useRef<HTMLDivElement>(null)
   const chatRequest = useRef<AbortController | null>(null)
   const profileId = profile?.id
+  const profileVersion = profile?.profile_version
   const account = useRef(profileId)
   account.current = profileId
   const stopVoice = voice.stop
   const { notices, observe, dismiss } = useOrderNotices(profileId)
+  const notifications = orderNotices(orders)
+  const unread = notifications.filter(notice => !notificationReads.includes(notice.key)).length
+  const itemCount = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0
+
+  function openPanel(kind: 'cart' | 'notifications', trigger: HTMLButtonElement) {
+    panelTrigger.current = trigger
+    setMenuOpen(false); setError(''); setPanel(kind)
+  }
+  function closePanel() {
+    panelTrigger.current?.focus()
+    setPanel(undefined)
+  }
+
+  function acceptCart(next: Cart) {
+    setCart(current => current && (current.version > next.version ||
+      current.version === next.version && current.profileVersion > next.profileVersion) ? current : next)
+  }
 
   useEffect(() => {
     const changed = () => { setRoute(readRoute()); setMenuOpen(false); setError('') }
@@ -464,6 +492,14 @@ function App() {
   }, [])
   useEffect(() => {
     if (!profileId) return
+    const controller = new AbortController()
+    void api<Cart>('/api/cart', 'GET', undefined, controller.signal).then(value => {
+      if (!controller.signal.aborted && account.current === profileId) acceptCart(value)
+    }).catch(() => { if (!controller.signal.aborted && account.current === profileId) setCartUnavailable(true) })
+    return () => controller.abort()
+  }, [profileId, profileVersion])
+  useEffect(() => {
+    if (!profileId) return
     void api<Conversation[]>('/api/conversations').then(value => {
       if (account.current === profileId) setConversations(value.filter(item => !removedChats.current.has(item.id)))
     }).catch(() => undefined)
@@ -472,11 +508,13 @@ function App() {
     source.onerror = () => setLiveConnected(false)
     source.addEventListener('update', event => {
       if (account.current !== profileId) return
-      const data = JSON.parse(event.data) as { orders: Order[]; cart: Cart; serverTime?: string }
+      const data = JSON.parse(event.data) as { orders: Order[]; cart: Cart; notificationReads: string[]; serverTime?: string }
       if (data.serverTime) setServerOffset(Date.parse(data.serverTime) - Date.now())
       observe(data.orders, true)
       setOrders(data.orders)
-      setCart(current => current && current.version > data.cart.version ? current : data.cart)
+      acceptCart(data.cart)
+      setNotificationReads(current => [...new Set([...current, ...data.notificationReads])])
+      setNotificationsLoaded(true)
     })
     source.addEventListener('problem', event => {
       setLiveConnected(false)
@@ -516,7 +554,7 @@ function App() {
         if (controller.signal.aborted) return
         if (name === 'text') setMessages(current => [...current.slice(0, -1), { role: 'assistant', content: current.at(-1)!.content + String(value) }])
         if (name === 'conversation') { openedId = (value as { id: string }).id; setConversationId(openedId) }
-        if (name === 'cart') setCart(value as Cart)
+        if (name === 'cart') acceptCart(value as Cart)
         if (name === 'preview') pendingPreview = value as Preview & { secondApproval?: boolean }
         if (name === 'order') {
           observe([value as Order])
@@ -569,7 +607,7 @@ function App() {
     setBusy(true); setError('')
     try {
       const updated = await api<Cart>('/api/cart', 'PATCH', { edit: change, version: cart?.version })
-      if (account.current === profileId) { setCart(updated); setPreview(null) }
+      if (account.current === profileId) { acceptCart(updated); setPreview(null) }
     }
     catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
@@ -580,7 +618,7 @@ function App() {
     try {
       const current = await api<Preview>('/api/orders/preview', 'POST', {})
       if (account.current !== profileId) return
-      setPreview(current); setPreviewSource('manual'); setHighStep(false); setHighChallenge(undefined); setCartOpen(false)
+      setPreview(current); setPreviewSource('manual'); setHighStep(false); setHighChallenge(undefined); setPanel(undefined)
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
@@ -607,9 +645,20 @@ function App() {
       const [newOrders, newCart] = await Promise.all([api<Order[]>('/api/orders'), api<Cart>('/api/cart')])
       if (account.current !== profileId) return
       if (newOrders[0]) observe([newOrders[0]])
-      setOrders(newOrders); setCart(newCart)
+      setOrders(newOrders); acceptCart(newCart)
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
+  }
+  async function markRead(notice: OrderNotice) {
+    setMarkingNotice(notice.key); setError('')
+    try {
+      await api(`/api/orders/${notice.orderId}/notifications/${notice.kind}/read`, 'PUT', {})
+      if (account.current === profileId) {
+        setNotificationReads(current => current.includes(notice.key) ? current : [...current, notice.key])
+        dismiss(notice.key)
+      }
+    } catch (problem) { if (account.current === profileId) setError(errorText(problem)) }
+    finally { if (account.current === profileId) setMarkingNotice(undefined) }
   }
   async function logout() {
     try {
@@ -618,7 +667,8 @@ function App() {
       chatRequest.current?.abort()
       chatRequest.current = null
       setThinking(false); setConversationId(undefined); setMessages([]); setTrace([]); setSuggestions([]); setPrompt('')
-      setPreview(null); setCartOpen(false); setMenuOpen(false); setError('')
+      setPreview(null); setPanel(undefined); setMenuOpen(false); setError('')
+      setNotificationReads([]); setNotificationsLoaded(false); setMarkingNotice(undefined); setCartUnavailable(false)
       setProfile(null); setCart(null); setOrders([]); setConversations([])
       setDeleteTarget(undefined); removedChats.current.clear()
       history.replaceState(null, '', location.pathname); setRoute('')
@@ -646,10 +696,19 @@ function App() {
     <main className="main">
       <header className="topbar">
         <button className="icon mobile-only" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button>
-        <div><b>{tab === 'Genie' ? 'Genie workspace' : tab}</b><small>⌖ {profile.city}, India</small></div>
-        <button className="secondary mobile-only" onClick={() => setCartOpen(true)}>Cart {cart?.items.length ?? 0}</button>
+        <div className="workspace-actions">
+          <button className="icon workspace-action" aria-label={notificationsLoaded ? `Notifications, ${unread} unread` : 'Notifications, loading'} aria-haspopup="dialog"
+            onClick={event => openPanel('notifications', event.currentTarget)}>
+            <WorkspaceIcon kind="notifications" />{unread > 0 && <span className="action-count" aria-hidden="true">{unread}</span>}
+          </button>
+          <button className="icon workspace-action" aria-label={`Cart, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`} aria-haspopup="dialog"
+            onClick={event => openPanel('cart', event.currentTarget)}>
+            <WorkspaceIcon kind="cart" />{itemCount > 0 && <span className="action-count" aria-hidden="true">{itemCount}</span>}
+          </button>
+        </div>
+        <div className="workspace-label"><b>{tab === 'Genie' ? 'Genie workspace' : tab}</b><small>⌖ {profile.city}, India</small></div>
       </header>
-      {error && <div className="banner error" role="alert">{error}<button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
+      {error && !panel && <div className="banner error" role="alert">{error}<button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
       {!liveConnected && <div className="banner" role="status">Reconnecting live updates…</div>}
       {notices.length > 0 && <div className="order-notices" aria-label="Order updates" aria-live="polite">
         {notices.slice(0, 3).map(notice => <div className="order-notice" key={notice.key}>
@@ -708,8 +767,9 @@ function App() {
         finally { setBusy(false) }
       }} />}
       {tab === 'Groups' && <GroupPage key={route} id={section === 'groups' ? parameter : undefined} invite={section === 'join' ? parameter ?? '' : undefined}
+        leave={() => { if (account.current === profileId) navigate('groups') }}
         open={id => { if (account.current === profileId) navigate('groups/' + id) }} review={staged => {
-          if (account.current === profileId) { setCart(staged); void review() }
+          if (account.current === profileId) { acceptCart(staged); void review() }
         }} />}
       {tab === 'Orders' && <Orders orders={orders} selected={parameter} offset={serverOffset} select={id => navigate(id ? 'orders/' + id : 'orders')} cancel={async id => {
         try {
@@ -724,10 +784,34 @@ function App() {
       }} />}
       {tab === 'MCP guide' && <Guide trace={trace} />}
     </main>
-    {cartOpen && <button className="backdrop" aria-label="Close cart drawer" onClick={() => setCartOpen(false)} />}
-    <div className={`cart-wrap ${cartOpen ? 'drawer-open' : ''}`}>
-      <CartPanel cart={cart} edit={edit} onReview={review} busy={busy || thinking} onClose={() => setCartOpen(false)} />
+    <div className="cart-wrap">
+      <CartPanel cart={cart} profile={profile} unavailable={cartUnavailable} edit={edit} onReview={review} busy={busy || thinking} />
     </div>
+    {panel === 'cart' && <WorkspacePanel kind="cart" title="Your cart" close={closePanel}>
+      {error && <p className="error" role="alert">{error}</p>}
+      <CartPanel cart={cart} profile={profile} unavailable={cartUnavailable} edit={edit} onReview={review} busy={busy || thinking} inDrawer />
+    </WorkspacePanel>}
+    {panel === 'notifications' && <WorkspacePanel kind="notifications" title="Notifications" close={closePanel}>
+      <p role="status">{notificationsLoaded ? `${unread} unread ${unread === 1 ? 'notification' : 'notifications'}`
+        : liveConnected ? 'Loading notifications…' : 'Reconnecting notifications…'}</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      {notificationsLoaded && !notifications.length && <p>Order updates appear here when your food is ready or out for delivery.</p>}
+      <ul className="notification-list">{notifications.map(notice => {
+        const read = notificationReads.includes(notice.key)
+        return <li key={notice.key} className={read ? undefined : 'unread'}>
+          <button className="notification-order" onClick={() => { setPanel(undefined); navigate('orders/' + notice.orderId) }}>
+            <b>{notice.label}</b><span>{notice.restaurant}</span>
+          </button>
+          <time dateTime={notice.at}>{new Intl.DateTimeFormat('en-IN', {
+            dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
+          }).format(Date.parse(notice.at))} IST</time>
+          <div className="notification-status"><span>{read ? 'Read' : 'Unread'}</span>
+            {!read && <button className="text-button" disabled={Boolean(markingNotice)}
+              aria-label={`Mark as read: ${notice.label}`} onClick={() => void markRead(notice)}>Mark as read</button>}
+          </div>
+        </li>
+      })}</ul>
+    </WorkspacePanel>}
     {preview && <Modal title={highStep ? 'Approve high-value order' : 'Review your order'} close={() => setPreview(null)}>
       <p><b>{preview.restaurant?.name}</b> · {preview.etaMinutes} min estimated delivery</p>
       <p>Deliver to {preview.address}</p>

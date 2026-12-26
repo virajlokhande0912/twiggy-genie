@@ -13,6 +13,8 @@ type Confirmation = {
   high_value_challenge: string | null
 }
 const stages = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'] as const
+export const notificationKinds = ['PREPARATION_COMPLETE', 'OUT_FOR_DELIVERY'] as const
+type NotificationKind = typeof notificationKinds[number]
 type Stage = typeof stages[number]
 type OrderStatus = Stage | 'CANCELLED'
 type TimelineEntry = { status: OrderStatus; at: string; readyAt?: string; speed?: number }
@@ -77,7 +79,7 @@ async function hydrate(sql: Sql, profile: Profile, cart: CartRow, now: Date) {
     issues.push({ code: 'ETA_LIMIT', message: 'This cart exceeds the requested delivery time.' })
   }
   return {
-    version: cart.version, items, restaurant: restaurant ? restaurantCard(restaurant, now) : null,
+    version: cart.version, profileVersion: profile.profile_version, items, restaurant: restaurant ? restaurantCard(restaurant, now) : null,
     ...(cart.group_id ? { groupId: cart.group_id } : {}),
     subtotalPaise, deliveryPaise: 0, taxPaise: 0, totalPaise: subtotalPaise, etaMinutes,
     etaLocation: (profile.lat === null ? 'city-centre' : 'provided-coordinates') as 'city-centre' | 'provided-coordinates',
@@ -357,6 +359,22 @@ export class Commerce {
       for (const row of orders) result.push(representOrder(await this.syncOrder(sql, row, now), now))
       return result
     })
+  }
+  async notificationReads(id: string, orders: Order[]) {
+    if (!orders.length) return []
+    const rows = await this.db.query<{ id: string; notification_reads: NotificationKind[] }>(
+      `SELECT id,notification_reads FROM orders WHERE user_id=$1 AND id=ANY($2::uuid[]) ORDER BY id`,
+      [id, orders.map(order => order.id)],
+    )
+    return rows.flatMap(row => row.notification_reads.map(kind => row.id + ':' + kind))
+  }
+  async markNotificationRead(id: string, orderId: string, kind: NotificationKind) {
+    const order = await this.order(id, orderId)
+    if (!order.milestones.some(step => step.kind === kind)) {
+      throw new Problem('NOTIFICATION_NOT_FOUND', 'This order update is not available.', 404)
+    }
+    await this.db.query(`UPDATE orders SET notification_reads=array_append(notification_reads,$3::text)
+      WHERE id=$1 AND user_id=$2 AND NOT ($3::text=ANY(notification_reads))`, [orderId, id, kind])
   }
   async preferences(id: string) {
     const [user] = await this.db.query<{ memory_since: Date | null }>('SELECT memory_since FROM users WHERE id=$1', [id])

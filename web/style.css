@@ -47,3 +47,43 @@ dialog{width:min(520px,calc(100vw - 30px));max-height:87dvh;background:#fffaf8;b
 .recent-chat {display:flex;align-items:center;gap:2px}
 .recent-chat > button:first-child {min-width:0;flex:1}
 .recent-chat > .delete-chat {flex:0 0 27px;width:27px;padding:5px;text-align:center;font-size:16px}
+.topbar { justify-content: flex-start; gap: 16px; }
+.topbar .workspace-actions { display: flex; flex: none; gap: 8px; }
+.workspace-label { min-width: 0; }
+.workspace-action { position: relative; display: grid; place-items: center; width: 42px; height: 42px; flex: none; }
+.action-count { position: absolute; top: -4px; right: -4px; min-width: 18px; padding: 1px 4px; border-radius: 10px; background: #583583; color: white; border: 1px solid white; font-size: 10px; font-weight: 800; text-align: center; }
+.workspace-panel { position: fixed; inset: 0 auto 0 0; margin: 0; width: min(100vw, 390px); height: 100dvh; max-height: none; border-radius: 0 17px 17px 0; overflow-y: auto; }
+.workspace-panel .panel-title .icon { min-width: 40px; min-height: 40px; }
+.workspace-panel .cart-panel { height: auto; padding: 7px 0; overflow: visible; }
+.cart-panel .cart-restaurant { color: var(--muted); }
+.cart-line > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.cart-line .text-button { flex: none; font-size: 11px; padding-inline: 1px; }
+.notification-list,.group-members,.group-contributors { list-style: none; padding: 0; margin: 0; }
+.notification-list { display: grid; gap: 9px; margin-block: 16px; }
+.notification-list li { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
+.notification-list li.unread { background: #f5ecfa; border-inline-start: 3px solid #774aa1; }
+.notification-order { display: grid; gap: 3px; padding: 0 0 6px; text-align: left; }
+.notification-order span,.notification-list time,.notification-status span { font-size: 12px; color: var(--muted); }
+.notification-status { display: flex; justify-content: space-between; align-items: center; margin-top: 3px; }
+.unread .notification-status span { color: #583583; font-weight: 750; }
+.group-card h3 { display: flex; align-items: center; gap: 8px; }
+.group-count { padding: 2px 8px; border-radius: 12px; background: #f4e9f9; color: #583583; font-size: 12px; }
+.group-members { display: flex; flex-wrap: wrap; gap: 9px; margin-block: 11px; }
+.group-members li,.group-contributors li { display: flex; align-items: center; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.group-members li { padding: 6px 10px 6px 6px; border: 1px solid var(--border); border-radius: 24px; }
+.group-members small,.group-item .group-line small { display: block; }
+.group-avatar { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; background: #efe3f6; color: #583583; font-size: 12px; font-weight: 800; }
+.group-contributors { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; font-size: 12px; }
+.group-contributors .group-avatar { width: 23px; height: 23px; font-size: 10px; }
+.group-item { border-bottom: 1px solid var(--border); padding-bottom: 9px; }
+.group-item .group-line { border: 0; }
+.group-item .group-line > b { white-space: nowrap; }
+.membership-change { animation: membership-change 350ms ease-out; color: #4c623c; font-size: 13px; }
+.group-total { margin-bottom: 0; font-size: 16px; }
+.group-leave .secondary { margin-right: 8px; }
+@keyframes membership-change { from { transform: translateY(-4px); opacity: .25; } to { transform: translateY(0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .membership-change { animation: none; } }
+@media (max-width: 780px) {
+  .topbar { gap: 10px; }
+  .workspace-label b { font-size: 13px; }
+}

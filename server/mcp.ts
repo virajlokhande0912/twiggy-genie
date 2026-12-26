@@ -22,7 +22,7 @@ const restaurant = z.object({
 })
 const paging = { page: z.number(), limit: z.number(), total: z.number() }
 const cart = z.object({
-  version: z.number(), items: z.array(dish.extend({ quantity, lineTotalPaise: z.number() })),
+  version: z.number(), profileVersion: z.number().optional(), items: z.array(dish.extend({ quantity, lineTotalPaise: z.number() })),
   restaurant: restaurant.nullable(), subtotalPaise: z.number(), deliveryPaise: z.number(),
   taxPaise: z.number(), totalPaise: z.number(), etaMinutes: z.number().nullable(),
   etaLocation: z.enum(['city-centre', 'provided-coordinates']).optional(),

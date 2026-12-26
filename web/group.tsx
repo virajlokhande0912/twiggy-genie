@@ -1,18 +1,21 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, rupees } from './api'
 import type { Cart } from '../server/commerce.js'
 
-type Group = { id: string; host: boolean; members: number; version: number; status: string; totalPaise: number;
+type Participant = { id: string; name: string; host: boolean; me: boolean }
+type Group = { id: string; host: boolean; members: number; participants: Participant[]; version: number; status: string; totalPaise: number;
   restaurant: { id: string; name: string; open: boolean };
-  items: { id: string; name: string; quantity: number; mine: number; pricePaise: number }[] }
+  items: { id: string; name: string; quantity: number; mine: number; pricePaise: number;
+    contributors: { memberId: string; quantity: number }[] }[] }
 type Dish = { id: string; name: string; pricePaise: number }
 type ListedGroup = { id: string; restaurant: string; placed: boolean }
 type Venue = { id: string; name: string; open: boolean; hours: string; cuisine: string }
 type Share = { invite: string | null; version: number }
 const message = (error: unknown) => error instanceof Error ? error.message : 'Please try again.'
+const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]?.toUpperCase()).join('')
 
-export function GroupPage({ id, invite, open, review }: {
-  id?: string; invite?: string; open: (id: string) => void; review: (cart: Cart) => void
+export function GroupPage({ id, invite, open, leave, review }: {
+  id?: string; invite?: string; open: (id: string) => void; leave: () => void; review: (cart: Cart) => void
 }) {
   const [group, setGroup] = useState<Group>()
   const [list, setList] = useState<ListedGroup[]>([])
@@ -26,21 +29,37 @@ export function GroupPage({ id, invite, open, review }: {
   const [venues, setVenues] = useState<Venue[]>()
   const [venueId, setVenueId] = useState('')
   const [share, setShare] = useState<Share>()
+  const [confirmLeaving, setConfirmLeaving] = useState(false)
+  const [membershipChange, setMembershipChange] = useState<{ text: string; sequence: number }>()
+  const previousMembers = useRef<Map<string, string> | undefined>(undefined)
   useEffect(() => {
     setError(''); setGroup(undefined); setPage(1); setCopied(false)
     let active = true
     void api<ListedGroup[]>('/api/groups').then(value => { if (active) setList(value) }).catch(problem => { if (active) setError(message(problem)) })
     if (!id) return () => { active = false }
+    let timer: ReturnType<typeof setTimeout>
     const load = async () => {
       try {
         const current = await api<Group>('/api/groups/' + id)
         if (active) setGroup(previous => !previous || previous.version <= current.version ? current : previous)
       } catch (problem) { if (active) setError(message(problem)) }
+      finally { if (active) timer = setTimeout(() => void load(), 3500) }
     }
     void load()
-    const timer = setInterval(() => void load(), 3500)
-    return () => { active = false; clearInterval(timer) }
+    return () => { active = false; clearTimeout(timer) }
   }, [id, invite])
+  useEffect(() => {
+    if (!group) return
+    const previous = previousMembers.current
+    const current = new Map(group.participants.map(member => [member.id, member.name]))
+    previousMembers.current = current
+    if (!previous) return
+    const joined = [...current].filter(([key]) => !previous.has(key)).map(([, name]) => `${name} joined.`)
+    const left = [...previous].filter(([key]) => !current.has(key)).map(([, name]) => `${name} left.`)
+    if (joined.length || left.length) {
+      setMembershipChange(change => ({ text: [...joined, ...left].join(' '), sequence: (change?.sequence ?? 0) + 1 }))
+    }
+  }, [group])
   const menuVersion = group?.version
   const canInvite = group?.host && group.status === 'open'
   useEffect(() => {
@@ -76,6 +95,7 @@ export function GroupPage({ id, invite, open, review }: {
     })
   }
   const shared = share?.invite ? location.origin + '/#join/' + share.invite : ''
+  const participants = new Map(group?.participants.map(member => [member.id, member]))
   return <section className="content-page group-page">
     <h1>Group orders</h1>
     {error && <p role="alert" className="error">{error}</p>}
@@ -116,11 +136,42 @@ export function GroupPage({ id, invite, open, review }: {
             if (!navigator.clipboard) { setError('Select and copy the link.'); return }
             void navigator.clipboard.writeText(shared).then(() => setCopied(true)).catch(() => setError('Select and copy the link.'))
           }}>{copied ? 'Copied' : 'Copy link'}</button></div>}
-        <h3>Shared cart</h3>
+      </div>
+      <section className="group-card" aria-labelledby="group-members-heading">
+        <h3 id="group-members-heading">Members <span className="group-count">{group.members}</span></h3>
+        <ul className="group-members">{group.participants.map(member => <li key={member.id}>
+          <span className="group-avatar" aria-hidden="true">{initials(member.name)}</span>
+          <span><b>{member.name}</b><small>{member.host ? 'Host' : 'Member'}{member.me ? ' · You' : ''}</small></span>
+        </li>)}</ul>
+        <div role="status">{membershipChange && <p className="membership-change" key={membershipChange.sequence}>{membershipChange.text}</p>}</div>
+        {!group.host && group.status === 'open' && (confirmLeaving ? <div className="group-leave">
+          <p>Leaving removes the items you added.</p>
+          <button className="secondary" disabled={busy} onClick={() => void action(async () => {
+            await api('/api/groups/' + group.id + '/membership', 'DELETE')
+            leave()
+          })}>Confirm leave</button>
+          <button className="text-button" onClick={() => setConfirmLeaving(false)}>Stay in group</button>
+        </div> : <button className="text-button" onClick={() => setConfirmLeaving(true)}>Leave group</button>)}
+      </section>
+      <section className="group-card" aria-labelledby="group-cart-heading">
+        <h3 id="group-cart-heading">Shared cart</h3>
         {!group.items.length && <p>The group cart is empty.</p>}
-        {group.items.map(item => <div className="group-line" key={item.id}><span>{item.quantity} × {item.name}{item.mine ? ' · yours: ' + item.mine : ''}</span><b>{rupees(item.quantity * item.pricePaise)}</b>
-          {item.mine > 0 && group.status === 'open' && <button className="secondary" disabled={busy} onClick={() => update(item.id, -1)} aria-label={'Remove one ' + item.name}>−</button>}</div>)}
-        <p><b>Total {rupees(group.totalPaise)}</b></p>
+        {group.items.map(item => <article className="group-item" key={item.id}>
+          <div className="group-line"><div><b>{item.quantity} × {item.name}</b><small>{rupees(item.pricePaise)} each</small></div>
+            <b>{rupees(item.quantity * item.pricePaise)}</b></div>
+          <ul className="group-contributors" aria-label={`Contributions for ${item.name}`}>{item.contributors.map(contribution => {
+            const member = participants.get(contribution.memberId)
+            return <li key={contribution.memberId}><span className="group-avatar" aria-hidden="true">{initials(member?.name ?? '')}</span>
+              <span>{member?.name}{member?.me ? ' (you)' : ''} · {contribution.quantity}</span>
+            </li>
+          })}</ul>
+          {item.mine > 0 && group.status === 'open' && <button className="secondary" disabled={busy} onClick={() => update(item.id, -1)}
+            aria-label={'Remove one ' + item.name}>− Remove one of yours</button>}
+        </article>)}
+        <p className="group-total"><b>Total {rupees(group.totalPaise)}</b></p>
+      </section>
+      {group.status !== 'placed' && <section className="group-card" aria-labelledby="group-checkout-heading">
+        <h3 id="group-checkout-heading">Checkout</h3>
         {!group.restaurant.open && group.status !== 'placed' && <p>This restaurant is closed. Its group checkout will be available when it opens.</p>}
         {group.host && group.status === 'open' && <button className="primary" disabled={busy || !group.items.length || !group.restaurant.open} onClick={() => void action(async () => {
           review(await api('/api/groups/' + group.id + '/review', 'POST', { version: group.version }))
@@ -131,7 +182,8 @@ export function GroupPage({ id, invite, open, review }: {
           if (cart.groupId !== group.id) throw new Error('This group no longer has an active review.')
           review(cart)
         })}>Continue group checkout</button><p>Clear the checkout cart to reopen group editing.</p></>}
-      </div>
+        {!group.host && <p>The host reviews and confirms the shared order.</p>}
+      </section>}
       {group.status === 'open' && <div className="group-card">
         <h3>Add from the menu</h3>{!menu.length && <p>No menu items match the group’s restrictions.</p>}
         {menu.map(dish => <div className="group-line" key={dish.id}><span>{dish.name}</span><b>{rupees(dish.pricePaise)}</b>

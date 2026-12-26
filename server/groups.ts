@@ -22,6 +22,10 @@ export async function memberGroup(sql: Sql, groupId: string, userId: string, loc
   const [group] = await sql.query<Group>(`SELECT g.* FROM order_groups g JOIN order_group_members m
     ON m.group_id=g.id AND m.user_id=$2 WHERE g.id=$1${lock ? ' FOR UPDATE OF g' : ''}`, [groupId, userId])
   if (!group) throw missing()
+  // A concurrent leave can commit while the caller waits for the group row lock.
+  if (lock && !(await sql.query('SELECT 1 FROM order_group_members WHERE group_id=$1 AND user_id=$2', [groupId, userId])).length) {
+    throw missing()
+  }
   return group
 }
 export async function validateGroup(sql: Sql, group: Group, now: Date, lockProfiles = false, allowClosed = false) {
@@ -120,19 +124,34 @@ export class Groups {
     return this.db.transaction(async sql => {
       const group = await memberGroup(sql, groupId, userId, true)
       const venue = await restaurantById(sql, group.restaurant_id)
-      const members = await sql.query<Member>('SELECT user_id,items FROM order_group_members WHERE group_id=$1', [groupId])
-      const contributions = new Map<string, { quantity: number; mine: number }>()
+      const members = await sql.query<Member & { name: string }>(`
+        SELECT m.user_id,m.items,u.name FROM order_group_members m JOIN users u ON u.id=m.user_id
+        WHERE m.group_id=$1 ORDER BY (m.user_id=$2) DESC,u.name,m.user_id`, [groupId, group.host_id])
+      const contributions = new Map<string, { quantity: number; mine: number; contributors: { memberId: string; quantity: number }[] }>()
       for (const member of members) for (const item of member.items) {
-        const line = contributions.get(item.dishId) ?? { quantity: 0, mine: 0 }
+        const line = contributions.get(item.dishId) ?? { quantity: 0, mine: 0, contributors: [] }
         line.quantity += item.quantity
         if (member.user_id === userId) line.mine += item.quantity
+        line.contributors.push({ memberId: member.user_id, quantity: item.quantity })
         contributions.set(item.dishId, line)
       }
       const dishes = await sql.query<Dish>('SELECT * FROM dishes WHERE id=ANY($1::text[]) ORDER BY name,id', [[...contributions.keys()]])
       const items = dishes.map(dish => ({ ...dishCard(dish, 0), ...contributions.get(dish.id)! }))
       return { id: group.id, host: group.host_id === userId, restaurant: restaurantCard(venue, this.now()), items,
         totalPaise: items.reduce((sum, dish) => sum + dish.quantity * dish.pricePaise, 0), members: members.length, version: group.version,
+        participants: members.map(member => ({
+          id: member.user_id, name: member.name, host: member.user_id === group.host_id, me: member.user_id === userId,
+        })),
         status: group.placed_at ? 'placed' : group.staged_at ? 'reviewing' : 'open' }
+    })
+  }
+  async leave(userId: string, groupId: string) {
+    await this.db.transaction(async sql => {
+      const group = await memberGroup(sql, groupId, userId, true)
+      if (group.host_id === userId) throw new Problem('GROUP_HOST_CANNOT_LEAVE', 'The host must remain in the group.', 403)
+      editable(group)
+      await sql.query('DELETE FROM order_group_members WHERE group_id=$1 AND user_id=$2', [groupId, userId])
+      await sql.query('UPDATE order_groups SET version=version+1 WHERE id=$1', [groupId])
     })
   }
   async menu(userId: string, groupId: string, page: number) {

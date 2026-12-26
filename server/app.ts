@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { Agent, conversation } from './agent.js'
 import { Auth, getProfile, loginInput, signupInput, updateProfile } from './auth.js'
 import { menu, restaurantById, restaurantCard, search } from './catalogue.js'
-import { Commerce, highValueAcknowledgement } from './commerce.js'
+import { Commerce, highValueAcknowledgement, notificationKinds } from './commerce.js'
 import type { Database } from './db.js'
 import { cartInput, dishId, evaluatorInput, filterInput, problem, Problem, profileInput, restaurantId, uuid } from './domain.js'
 import { handleMcp } from './mcp.js'
@@ -182,6 +182,10 @@ export function makeApp(db: Database, config: Config) {
     res.json(await groups.join(id, input.data.invite))
   })
   app.get('/api/groups/:id', async (req, res) => res.json(await groups.view(await user(req), uuid.parse(req.params.id))))
+  app.delete('/api/groups/:id/membership', async (req, res) => {
+    await groups.leave(await user(req), uuid.parse(req.params.id))
+    res.status(204).end()
+  })
   app.get('/api/groups/:id/menu', async (req, res) => res.json(await groups.menu(await user(req), uuid.parse(req.params.id),
     z.coerce.number().int().min(1).max(100).default(1).parse(req.query.page))))
   app.patch('/api/groups/:id', async (req, res) => {
@@ -210,6 +214,10 @@ export function makeApp(db: Database, config: Config) {
     res.status('requiresHighValue' in result ? 200 : 201).json(result)
   })
   app.get('/api/orders', async (req, res) => res.json(await commerce.history(await user(req))))
+  app.put('/api/orders/:id/notifications/:kind/read', async (req, res) => {
+    await commerce.markNotificationRead(await user(req), uuid.parse(req.params.id), z.enum(notificationKinds).parse(req.params.kind))
+    res.status(204).end()
+  })
   app.get('/api/orders/:id', async (req, res) => res.json(await commerce.order(await user(req), uuid.parse(req.params.id))))
   app.post('/api/orders/:id/cancel', async (req, res) => res.json(await commerce.order(await user(req), uuid.parse(req.params.id), true)))
   app.get('/api/live', async (req, res) => {
@@ -237,7 +245,7 @@ export function makeApp(db: Database, config: Config) {
         await verify(req)
         const orders = orderId ? [await commerce.order(id, orderId)] : await commerce.history(id)
         const cart = orderId ? null : await commerce.cart(id)
-        const payload = { orders, cart }
+        const payload = { orders, cart, ...(orderId ? {} : { notificationReads: await commerce.notificationReads(id, orders) }) }
         const encoded = JSON.stringify(payload)
         if (last !== encoded) {
           last = encoded
